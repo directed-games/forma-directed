@@ -1,0 +1,16 @@
+[package]
+name = "forma-build"
+description = "Opt-in asset build + QA gate for Forma: manifest -> GLB, preview PNG and a JSON QA report per asset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "forma-build"
+path = "src/main.rs"
+
+[dependencies]
+forma-core = { path = "../forma-core" }
+forma-lang = { path = "../forma-lang" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
