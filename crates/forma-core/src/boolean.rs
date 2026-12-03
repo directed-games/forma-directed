@@ -707,7 +707,9 @@ fn point_in_tri_3d(p: Vec3, t: &Tri) -> bool {
     let c0 = e0.cross(p - t.v[0]).dot(t.normal);
     let c1 = e1.cross(p - t.v[1]).dot(t.normal);
     let c2 = e2.cross(p - t.v[2]).dot(t.normal);
-    c0 >= -1e-7 && c1 >= -1e-7 && c2 >= -1e-7
+    // Each `c` is the edge's length times `p`'s distance inside it: the tolerance is a distance,
+    // or a short edge would take in points far past it.
+    c0 >= -1e-7 * e0.len() && c1 >= -1e-7 * e1.len() && c2 >= -1e-7 * e2.len()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -725,11 +727,13 @@ fn classify_point_vs_mesh(
     other_bvh: &TriBvh,
     local_cands: &[u32],
 ) -> Loc {
-    // Check if `p` lies on a coplanar triangle of `other`
+    // Check if `p` lies on a coplanar triangle of `other`, by the normal test `subdivide_tri_local`
+    // splits with: a nearly parallel pair it cut along their crossing line is classified by winding
+    // on both sides of it, never as coplanar on the fragments that happen to lie within 1e-5 of it.
     for &ci in local_cands {
         let tb = &other_tris[ci as usize];
         let dn = n_p.dot(tb.normal);
-        if dn.abs() > 1.0 - 1e-5 && (tb.normal.dot(p) - tb.w).abs() < 1e-5 {
+        if dn.abs() > 1.0 - 1e-6 && (tb.normal.dot(p) - tb.w).abs() < 1e-5 {
             if point_in_tri_3d(p, tb) {
                 return if dn > 0.0 {
                     Loc::CoplanarSame
@@ -1385,6 +1389,19 @@ fn canonical_tri(a: usize, b: usize, c: usize) -> ([usize; 3], i32) {
 
 /// Fast sort-based boundary vertex extraction (no HashMap SipHash overhead).
 fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
+    verts_of_edges(&collect_bad_edges(mesh))
+}
+
+/// Sorted, deduplicated endpoints of `edges`.
+fn verts_of_edges(edges: &[(usize, usize)]) -> Vec<usize> {
+    let mut verts: Vec<usize> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    verts.sort_unstable();
+    verts.dedup();
+    verts
+}
+
+/// Sorted keys of the boundary + non-manifold edges (zero HashMaps).
+fn collect_bad_edges(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     let mut edges: Vec<(usize, usize)> = Vec::with_capacity(mesh.faces.len() * 3);
     for f in &mesh.faces {
         let n = f.verts.len();
@@ -1397,7 +1414,7 @@ fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
         }
     }
     edges.sort_unstable();
-    let mut bad: Vec<usize> = Vec::new();
+    let mut bad: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < edges.len() {
         let e = edges[i];
@@ -1406,13 +1423,10 @@ fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
             j += 1;
         }
         if j - i != 2 {
-            bad.push(e.0);
-            bad.push(e.1);
+            bad.push(e);
         }
         i = j;
     }
-    bad.sort_unstable();
-    bad.dedup();
     bad
 }
 
@@ -1532,7 +1546,8 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         if mesh.faces.len() >= max_faces {
             return;
         }
-        let bverts = collect_bad_verts(mesh);
+        let bedges = collect_bad_edges(mesh);
+        let bverts = verts_of_edges(&bedges);
         if bverts.is_empty() {
             return;
         }
@@ -1604,6 +1619,12 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                 let ab = b - a;
                 let ab_len_sq = ab.len_sq();
                 if ab_len_sq < end_tol_sq * 4.0 {
+                    continue;
+                }
+                // Only an open edge has a T-junction. A closed one stays whole even when a vertex
+                // lies within `seg_tol` of it (past a neighbouring sliver thinner than `seg_tol`):
+                // splitting it on one side only would open it.
+                if bedges.binary_search(&edge_key(tri[ei], tri[(ei + 1) % 3])).is_err() {
                     continue;
                 }
                 let e_min = a.min(b) - Vec3::splat(pad);
@@ -3053,4 +3074,18 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
         }
     }
     OverlapCheck::Clear
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
+        // A long sliver whose short edge, 1e-4 long, closes it at x = 1.
+        let t = Tri::from_verts(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1e-4, 0.0), 0, 0, 0).unwrap();
+        assert!(point_in_tri_3d(Vec3::new(0.999, 0.5e-4, 0.0), &t));
+        // 1e-4 past the short edge, within the wedge of the long ones: outside.
+        assert!(!point_in_tri_3d(Vec3::new(1.0001, 0.5e-4, 0.0), &t));
+    }
 }
