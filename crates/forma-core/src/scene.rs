@@ -2,7 +2,7 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
-use crate::export::export_mesh_with_unit;
+use crate::export::{export_mesh_with_options, ExportSettings, GlbNode, GlbOptions};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -90,6 +90,7 @@ struct SceneSnapshot {
     last_modified: Option<String>,
     op_counter: u32,
     unit: Unit,
+    export_settings: ExportSettings,
 }
 
 /// Full transactional savepoint for `eval_script`, isolated from `undo_stack` and `snapshots`
@@ -121,6 +122,8 @@ pub struct Scene {
     op_counter: u32,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
+    /// glTF export defaults (pivot, auto-smooth), set by `pivot(...)` / `smooth(...)` statements or CLI flags.
+    pub export_settings: ExportSettings,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub max_faces_per_part: usize,
@@ -146,6 +149,7 @@ impl Scene {
             undo_stack: Vec::new(),
             op_counter: 0,
             unit: Unit::default(),
+            export_settings: ExportSettings::default(),
             strict_manifold: false,
             allow_fs_import: true,
             max_faces_per_part: 200_000,
@@ -301,17 +305,27 @@ impl Scene {
     /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
     /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
-        crate::export::export_mesh_bytes_with_unit(mesh, ext, self.unit)
+        crate::export::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))
+    }
+
+    /// glTF writer options for this scene: model unit plus the scene's export settings.
+    pub fn glb_options(&self, yup: bool) -> GlbOptions {
+        GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
     }
 
     /// Export ALL named scene parts as separate glTF 2.0 nodes (with shared `Arc<PolyMesh>` instancing).
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
-        let nodes: Vec<(&str, &Arc<PolyMesh>, [f64; 3])> = self
+        let nodes: Vec<GlbNode> = self
             .parts
             .iter()
-            .map(|(name, entry)| (name.as_str(), &entry.mesh, [0.0, 0.0, 0.0]))
+            .map(|(name, entry)| GlbNode {
+                name: name.as_str(),
+                mesh: entry.mesh.as_ref(),
+                translation: [0.0, 0.0, 0.0],
+                extras: None,
+            })
             .collect();
-        crate::export::write_scene_glb_bytes_with_unit(&nodes, yup, self.unit).map_err(SceneError::OpFailed)
+        crate::export::write_glb_nodes(&nodes, &self.glb_options(yup)).map_err(SceneError::OpFailed)
     }
 
     /// Export all named scene parts as a multi-node `.glb` or `.blend` scene file.
@@ -382,6 +396,7 @@ impl Scene {
             last_modified: self.last_modified.clone(),
             op_counter: self.op_counter,
             unit: self.unit,
+            export_settings: self.export_settings,
         }
     }
 
@@ -410,6 +425,7 @@ impl Scene {
         self.last_modified = tx.pre_snapshot.last_modified;
         self.op_counter = tx.pre_snapshot.op_counter;
         self.unit = tx.pre_snapshot.unit;
+        self.export_settings = tx.pre_snapshot.export_settings;
         self.snapshots = tx.snapshots;
         self.undo_stack = tx.undo_stack;
         self.query_notes.clear();
@@ -450,6 +466,7 @@ impl Scene {
         self.last_modified = snap.last_modified;
         self.op_counter = snap.op_counter;
         self.unit = snap.unit;
+        self.export_settings = snap.export_settings;
         self.query_notes.clear();
         self.eval_warnings.clear();
         Ok(())
@@ -462,6 +479,7 @@ impl Scene {
         self.last_modified = snap.last_modified;
         self.op_counter = snap.op_counter;
         self.unit = snap.unit;
+        self.export_settings = snap.export_settings;
         self.query_notes.clear();
         self.eval_warnings.clear();
         Ok(())
@@ -845,16 +863,16 @@ impl Scene {
                 .parts
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
-            export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+            export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
         if let Some(last) = self.last_part_name() {
             let entry = self.parts.get(last).unwrap();
-            export_mesh_with_unit(&entry.mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+            export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
         let mesh = self.merged_scene_mesh()?;
-        export_mesh_with_unit(&mesh, path, self.unit).map_err(SceneError::OpFailed)?;
+        export_mesh_with_options(&mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
         Ok(MeshInvariants::compute(&mesh))
     }
 

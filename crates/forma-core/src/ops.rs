@@ -190,6 +190,7 @@ pub fn inset_faces(
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         if !sel_set.contains(&fi) {
@@ -764,6 +765,7 @@ fn try_bevel_vertical_prism(
     }
     res.smooth_angle_deg = mesh.smooth_angle_deg;
     res.weighted_normals = mesh.weighted_normals;
+    res.pivot = mesh.pivot;
     Some((res, min_clamped_d))
 }
 
@@ -1141,6 +1143,7 @@ fn try_bevel_z_rims(
     m.materials = mesh.materials.clone();
     m.smooth_angle_deg = mesh.smooth_angle_deg;
     m.weighted_normals = mesh.weighted_normals;
+    m.pivot = mesh.pivot;
     let uniform_mat = if mesh.materials.len() == 1 { Some(0u16) } else { None };
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(clean_rings.len());
     for (p2, z, _) in &clean_rings {
@@ -1190,6 +1193,7 @@ fn bevel_general_polyhedron(
     out.materials = mesh.materials.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
     let mut face_corner_map: HashMap<(usize, usize), usize> = HashMap::new(); // (fi, orig_v) -> new_v
 
     // Shrink corners of faces adjacent to selected edges

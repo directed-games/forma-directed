@@ -28,8 +28,9 @@ pub mod spatial;
 pub mod units;
 pub mod uv;
 
+pub use export::{ExportSettings, GlbOptions};
 pub use invariants::MeshInvariants;
-pub use mesh::{Face, LineageId, Material, PolyMesh};
+pub use mesh::{Face, LineageId, Material, Pivot, PolyMesh};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, SectionReport};

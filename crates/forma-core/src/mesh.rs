@@ -27,6 +27,59 @@ impl Default for Material {
     }
 }
 
+/// Where a part's exported glTF node origin (pivot) sits. Geometry is written relative to the
+/// pivot and the node is translated to it, so the part lands in the same world position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum Pivot {
+    /// World origin: vertices stay in world space and the node has no translation (legacy behaviour).
+    #[default]
+    Origin,
+    /// Bounding-box centre.
+    Center,
+    /// Bounding-box bottom centre (centre in X/Y, minimum Z): the usual engine "BottomCenter" pivot.
+    Base,
+    /// Explicit point in model coordinates (for example a hinge axis).
+    Point([f64; 3]),
+}
+
+impl Pivot {
+    /// Parse a named pivot mode: `origin`, `center`/`centre`, or `base`/`bottom`.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "origin" | "world" => Ok(Pivot::Origin),
+            "center" | "centre" => Ok(Pivot::Center),
+            "base" | "bottom" => Ok(Pivot::Base),
+            other => Err(format!("unknown pivot '{other}' (expected origin, center, base, or a point (x,y,z))")),
+        }
+    }
+
+    /// Resolve the pivot to a point in model coordinates for `mesh`.
+    pub fn resolve(&self, mesh: &PolyMesh) -> Vec3 {
+        match *self {
+            Pivot::Origin => Vec3::ZERO,
+            Pivot::Point(p) => Vec3::new(p[0], p[1], p[2]),
+            Pivot::Center | Pivot::Base => {
+                if mesh.verts.is_empty() {
+                    return Vec3::ZERO;
+                }
+                let bb = mesh.aabb();
+                let c = (bb.min + bb.max) * 0.5;
+                if *self == Pivot::Base { Vec3::new(c.x, c.y, bb.min.z) } else { c }
+            }
+        }
+    }
+
+    /// Short label used in diagnostics and glTF extras.
+    pub fn label(&self) -> String {
+        match *self {
+            Pivot::Origin => "origin".into(),
+            Pivot::Center => "center".into(),
+            Pivot::Base => "base".into(),
+            Pivot::Point(p) => format!("({}, {}, {})", p[0], p[1], p[2]),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Face {
     pub verts: SmallVec<[usize; 4]>,
@@ -96,6 +149,9 @@ pub struct PolyMesh {
     pub smooth_angle_deg: Option<f64>,
     #[serde(default)]
     pub weighted_normals: bool,
+    /// Per-part export pivot; `None` falls back to the scene's export default.
+    #[serde(default)]
+    pub pivot: Option<Pivot>,
     next_lineage: LineageId,
 }
 
@@ -113,6 +169,7 @@ impl PolyMesh {
             materials: Vec::new(),
             smooth_angle_deg: None,
             weighted_normals: false,
+            pivot: None,
             next_lineage: 1,
         }
     }
@@ -121,20 +178,27 @@ impl PolyMesh {
     /// When `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
     /// fallback from incident non-degenerate faces on collinear/micro-sliver faces.
     pub fn compute_corner_normals(&self) -> Vec<Vec<Vec3>> {
+        self.compute_corner_normals_with(self.smooth_angle_deg, self.weighted_normals)
+    }
+
+    /// Like [`PolyMesh::compute_corner_normals`] but with an explicit smoothing angle and weighting
+    /// (used by exporters to apply a scene-wide smoothing default without cloning the mesh).
+    pub fn compute_corner_normals_with(&self, smooth_angle_deg: Option<f64>, weighted_normals: bool) -> Vec<Vec<Vec3>> {
+        // A zero (or negative) angle means explicitly flat (`flat()`), identical to `None`.
+        let smooth_angle_deg = smooth_angle_deg.filter(|a| *a > 0.0);
         let nf = self.faces.len();
         let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
         let any_degen = face_n.iter().any(|n| n.len_sq() <= 1e-18);
 
-        if self.smooth_angle_deg.is_none() && !any_degen {
+        if smooth_angle_deg.is_none() && !any_degen {
             return (0..nf)
                 .map(|fi| vec![face_n[fi]; self.faces[fi].verts.len()])
                 .collect();
         }
 
-        let cos_thresh = self
-            .smooth_angle_deg
+        let cos_thresh = smooth_angle_deg
             .map(|deg| deg.clamp(0.0, 180.0).to_radians().cos());
-        let face_area: Vec<f64> = if self.weighted_normals || any_degen {
+        let face_area: Vec<f64> = if weighted_normals || any_degen {
             (0..nf).map(|fi| self.face_area(fi).max(1e-12)).collect()
         } else {
             vec![1.0; nf]
@@ -174,7 +238,7 @@ impl PolyMesh {
                         for &(nfi, nci) in &v_faces[vi] {
                             let fn1 = face_n[nfi];
                             if fn1.len_sq() > 1e-18 && fn0.dot(fn1) >= ct - 1e-6 {
-                                let mut w = if self.weighted_normals { face_area[nfi] } else { 1.0 };
+                                let mut w = if weighted_normals { face_area[nfi] } else { 1.0 };
                                 // Multiply by corner opening angle at vertex vi for exact angle+area weighting
                                 let nf_verts = &self.faces[nfi].verts;
                                 let k = nf_verts.len();
@@ -503,6 +567,7 @@ impl PolyMesh {
         out.materials = self.materials.clone();
         out.smooth_angle_deg = self.smooth_angle_deg;
         out.weighted_normals = self.weighted_normals;
+        out.pivot = self.pivot;
         out.next_lineage = self.next_lineage;
         for (fi, f) in self.faces.iter().enumerate() {
             let has_uvs = f.uvs.len() == f.verts.len();

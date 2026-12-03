@@ -367,6 +367,9 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "text3d" | "text" => 3,
         "gear" => 5,
         "load" | "import" => 2,
+        "pivot" => 2,
+        "smooth" => 3,
+        "flat" => 1,
         _ => return None,
     })
 }
@@ -387,6 +390,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
         "decimate" | "lod" | "remesh" => 1,
         "flat" => 0,
+        "pivot" => 1,
         "smooth" | "unwrap" | "uv" => 2,
         "solidify" | "deform" | "bisect" => 3,
         _ => return None,
@@ -416,7 +420,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
-    "solidify", "deform", "unwrap", "uv", "remesh", "bisect",
+    "solidify", "deform", "unwrap", "uv", "remesh", "bisect", "pivot",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -466,6 +470,9 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
+        "pivot" => &["mode", "at"],
+        "smooth" => &["angle", "weighted"],
+        "flat" => &[],
         _ => return None,
     })
 }
@@ -487,6 +494,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
+        "pivot" => &["mode", "at"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
@@ -1358,6 +1366,31 @@ impl<'a> Parser<'a> {
                 self.vars.remove(target);
                 return Ok(Val::Bool(true));
             }
+            // Scene-wide glTF export defaults: `pivot("base")`, `smooth(35)`, `flat()` (no mesh argument).
+            "pivot" | "smooth" | "flat" if !matches!(pos.first(), Some(Val::Mesh(_))) => {
+                match name {
+                    "pivot" => {
+                        let v = pos
+                            .first()
+                            .or_else(|| kw.get("mode"))
+                            .ok_or(format!("{ctx}: missing pivot mode (\"origin\", \"center\", \"base\")"))?;
+                        if kw.contains_key("at") || matches!(v, Val::List(_)) {
+                            return Err(format!("{ctx}: a point pivot applies to one part: `part | pivot((x, y, z))`"));
+                        }
+                        self.scene.export_settings.pivot =
+                            forma_core::Pivot::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"))?;
+                    }
+                    "smooth" => {
+                        if kw.contains_key("weighted") || pos.len() > 1 {
+                            return Err(format!("{ctx}: the scene default takes only an angle; use `part | smooth(angle, weighted)` per part"));
+                        }
+                        let angle = kw.get("angle").or_else(|| pos.first()).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(35.0);
+                        self.scene.export_settings.smooth_deg = (angle > 0.0).then(|| angle.clamp(0.0, 180.0));
+                    }
+                    _ => self.scene.export_settings.smooth_deg = None,
+                }
+                return Ok(Val::Bool(true));
+            }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
             "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "shell"
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
@@ -1365,7 +1398,7 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "remesh" | "bisect" => {
+            | "unwrap" | "uv" | "remesh" | "bisect" | "pivot" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -1970,8 +2003,24 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "flat" => {
-                mesh.smooth_angle_deg = None;
+                // Some(0) = explicitly flat: renders/exports flat and is never overridden by a scene `smooth()` default.
+                mesh.smooth_angle_deg = Some(0.0);
                 mesh.weighted_normals = false;
+                Ok(mesh)
+            }
+            "pivot" => {
+                let v = kw
+                    .get("at")
+                    .or_else(|| kw.get("mode"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing pivot (\"origin\", \"center\", \"base\" or (x, y, z))"))?;
+                mesh.pivot = Some(match v {
+                    Val::List(_) => {
+                        let p = v.as_vec3(&ctx)?;
+                        forma_core::Pivot::Point([p.x, p.y, p.z])
+                    }
+                    _ => forma_core::Pivot::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"))?,
+                });
                 Ok(mesh)
             }
             "solidify" => {
