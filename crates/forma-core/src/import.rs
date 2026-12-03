@@ -496,7 +496,34 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
                     let slot = out.materials.len() as u16;
-                    out.materials.push(Material { name, color: col, metallic, roughness });
+                    let emissive = mval
+                        .get("emissiveFactor")
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            let c = crate::export::linear_rgba_to_srgb([
+                                a[0].as_f64().unwrap_or(0.0) as f32,
+                                a[1].as_f64().unwrap_or(0.0) as f32,
+                                a[2].as_f64().unwrap_or(0.0) as f32,
+                                1.0,
+                            ]);
+                            [c[0], c[1], c[2]]
+                        })
+                        .unwrap_or([0.0; 3]);
+                    let emissive_strength = mval
+                        .pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0) as f32;
+                    let double_sided = mval.get("doubleSided").and_then(|v| v.as_bool()).unwrap_or(false);
+                    out.materials.push(Material {
+                        name,
+                        color: col,
+                        metallic,
+                        roughness,
+                        emissive,
+                        emissive_strength,
+                        double_sided,
+                    });
                     mat_map.insert(mi, slot);
                     Some(slot)
                 });

@@ -102,6 +102,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB (set last)\n\
              - Bare `smooth(35)` sets a scene default for parts that never called `smooth()`/`flat()`; bare `flat()` clears it\n\
+             - `mat(name, color=, alpha=0.4, emissive=(r,g,b), glow=5, double_sided=true)` — glTF transparency (BLEND), emission (glow>1 uses KHR_materials_emissive_strength), two-sided cards/foliage\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),

@@ -11,9 +11,23 @@ pub type LineageId = u64;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Material {
     pub name: String,
+    /// sRGB base colour; alpha below 1 exports as glTF `alphaMode: BLEND`.
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    /// sRGB emissive colour (black = no emission).
+    #[serde(default)]
+    pub emissive: [f32; 3],
+    /// Emission multiplier; values above 1 export via `KHR_materials_emissive_strength`.
+    #[serde(default = "default_emissive_strength")]
+    pub emissive_strength: f32,
+    /// Render both faces (glTF `doubleSided`), for cards, foliage and decals.
+    #[serde(default)]
+    pub double_sided: bool,
+}
+
+fn default_emissive_strength() -> f32 {
+    1.0
 }
 
 impl Default for Material {
@@ -23,6 +37,9 @@ impl Default for Material {
             color: [0.78, 0.80, 0.84, 1.0],
             metallic: 0.1,
             roughness: 0.55,
+            emissive: [0.0; 3],
+            emissive_strength: 1.0,
+            double_sided: false,
         }
     }
 }

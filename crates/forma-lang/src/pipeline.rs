@@ -488,7 +488,10 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "move" | "translate" | "rot" | "rotate" | "scale" | "align_z0" | "color" | "flat" => &[],
         "align" => &["axis", "mode", "val", "to"],
         "on" | "place_on" => &["base", "gap"],
-        "mat" | "material" => &["name", "color", "metallic", "m", "roughness", "r", "faces", "tag"],
+        "mat" | "material" => &[
+            "name", "color", "metallic", "m", "roughness", "r", "faces", "tag", "alpha", "emissive", "glow",
+            "emissive_strength", "double_sided",
+        ],
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
@@ -1936,11 +1939,29 @@ impl<'a> Parser<'a> {
                 let metallic = kw.get("metallic").or_else(|| kw.get("m")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.1) as f32;
                 let roughness = kw.get("roughness").or_else(|| kw.get("r")).or_else(|| pos.get(3)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.5) as f32;
                 let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
+                let alpha = kw.get("alpha").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0);
+                let emissive = kw.get("emissive").map(|v| v.as_vec3(&ctx)).transpose()?.unwrap_or(Vec3::ZERO);
+                let glow = kw
+                    .get("glow")
+                    .or_else(|| kw.get("emissive_strength"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let double_sided = kw.get("double_sided").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
+                for (label, val) in [("alpha", alpha), ("glow", glow), ("emissive", emissive.x + emissive.y + emissive.z)] {
+                    if !val.is_finite() {
+                        return Err(format!("{ctx}: {label} must be finite"));
+                    }
+                }
+                let unit01 = |c: f64| c.clamp(0.0, 1.0) as f32;
                 let mat = forma_core::Material {
                     name: mname,
-                    color: [col_v.x as f32, col_v.y as f32, col_v.z as f32, 1.0],
+                    color: [col_v.x as f32, col_v.y as f32, col_v.z as f32, unit01(alpha)],
                     metallic: metallic.clamp(0.0, 1.0),
                     roughness: roughness.clamp(0.0, 1.0),
+                    emissive: [unit01(emissive.x), unit01(emissive.y), unit01(emissive.z)],
+                    emissive_strength: glow.max(0.0) as f32,
+                    double_sided,
                 };
                 mesh.assign_material(mat, tag_filter);
                 Ok(mesh)
@@ -1960,6 +1981,7 @@ impl<'a> Parser<'a> {
                     color: [col_v.x as f32, col_v.y as f32, col_v.z as f32, 1.0],
                     metallic: 0.1,
                     roughness: 0.5,
+                    ..Default::default()
                 };
                 mesh.assign_material(mat, None);
                 Ok(mesh)

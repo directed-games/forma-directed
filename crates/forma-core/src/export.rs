@@ -149,17 +149,37 @@ pub fn effective_pivot(mesh: &PolyMesh, settings: &ExportSettings) -> Vec3 {
     mesh.pivot.unwrap_or(settings.pivot).resolve(mesh)
 }
 
-/// glTF 2.0 material JSON for a Forma material (sRGB colour converted to linear).
-fn material_json(mat: &Material) -> serde_json::Value {
+/// glTF extension used for emission brighter than `emissiveFactor`'s [0, 1] range.
+const EXT_EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+
+/// glTF 2.0 material JSON for a Forma material (sRGB colours converted to linear). Returns the JSON
+/// and whether it uses `KHR_materials_emissive_strength`.
+fn material_json(mat: &Material) -> (serde_json::Value, bool) {
     let lin = srgb_rgba_to_linear(mat.color);
-    serde_json::json!({
+    let mut m = serde_json::json!({
         "name": mat.name,
         "pbrMetallicRoughness": {
             "baseColorFactor": lin,
             "metallicFactor": mat.metallic,
             "roughnessFactor": mat.roughness
         }
-    })
+    });
+    let mut uses_strength = false;
+    if mat.emissive.iter().any(|c| *c > 0.0) && mat.emissive_strength > 0.0 {
+        let e = srgb_rgba_to_linear([mat.emissive[0], mat.emissive[1], mat.emissive[2], 1.0]);
+        m["emissiveFactor"] = serde_json::json!([e[0], e[1], e[2]]);
+        if (mat.emissive_strength - 1.0).abs() > 1e-6 {
+            m["extensions"] = serde_json::json!({ EXT_EMISSIVE_STRENGTH: { "emissiveStrength": mat.emissive_strength } });
+            uses_strength = true;
+        }
+    }
+    if mat.color[3] < 1.0 {
+        m["alphaMode"] = serde_json::json!("BLEND");
+    }
+    if mat.double_sided {
+        m["doubleSided"] = serde_json::json!(true);
+    }
+    (m, uses_strength)
 }
 
 struct PackedGlbPrim {
@@ -373,6 +393,7 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
     let mut bviews: Vec<serde_json::Value> = Vec::new();
     let mut accessors: Vec<serde_json::Value> = Vec::new();
     let mut gltf_materials: Vec<serde_json::Value> = Vec::new();
+    let mut uses_emissive_strength = false;
     let mut mat_dedup: HashMap<String, usize> = HashMap::new();
     let mut gltf_meshes: Vec<serde_json::Value> = Vec::new();
     let mut mesh_ptr_map: HashMap<usize, usize> = HashMap::new();
@@ -441,7 +462,9 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
                     let key = format!("{mat:?}");
                     let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                         let idx = gltf_materials.len();
-                        gltf_materials.push(material_json(mat));
+                        let (mj, ext) = material_json(mat);
+                        uses_emissive_strength |= ext;
+                        gltf_materials.push(mj);
                         idx
                     });
                     prim["material"] = serde_json::json!(mslot);
@@ -488,6 +511,9 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
     });
     if !gltf_materials.is_empty() {
         root["materials"] = serde_json::json!(gltf_materials);
+    }
+    if uses_emissive_strength {
+        root["extensionsUsed"] = serde_json::json!([EXT_EMISSIVE_STRENGTH]);
     }
 
     let mut json_bytes = root.to_string().into_bytes();
