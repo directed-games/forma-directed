@@ -591,6 +591,12 @@ pub fn make_loft(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, op_id: u32) -
     let segs = segs.clamp(8, 128);
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!(
+            "loft requires distinct section elevations (z={} is repeated)",
+            pair[0].0
+        ));
+    }
 
     let mut m = PolyMesh::new();
     let mut rings = Vec::with_capacity(ordered.len());
