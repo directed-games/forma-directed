@@ -38,7 +38,7 @@ function buildToolsSchema(specPipe) {
         properties: {
           topic: {
             type: "string",
-            enum: ["deform", "curves", "uv", "remesh", "scene"],
+            enum: ["deform", "curves", "uv", "remesh", "scene", "lang"],
             description: "Optional domain spec topic.",
           },
         },

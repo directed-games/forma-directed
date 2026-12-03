@@ -14,7 +14,7 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 
 | Dialect | CLI `--dialect` values | Structure | Formal grammar |
 | --- | --- | --- | --- |
-| `Forma-Pipe` (default) | `pipe`, `forma-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` with multi-line `\|`, macros (`def name(p1, p2=default) = expr`), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`), arithmetic (`+ - * / sqrt sin cos tan asin acos atan atan2 abs deg rad pi`), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/forma_pipe.gbnf` (`spec --gbnf`) |
+| `Forma-Pipe` (default) | `pipe`, `forma-pipe`, `a`, `default` | Expression pipeline: `name = prim \| op \| op` with multi-line `\|`, macros (`def name(p1, p2=default) = expr`, usable as pipe steps: `m \| name(...)` passes `m` as the first argument), list comprehensions (`[expr for i in range(n)]`, 1/2/3-arg `range`), arithmetic (`+ - * / sqrt sin cos tan asin acos atan atan2 abs deg rad pi min max clamp floor ceil round mod pow lerp`), comparisons and logic (`< <= > >= == != and or not`), lazy `if(cond, a, b)`, lists (`+` concatenation, `len`, `xs[i]` with negative indexes), keyword arguments, and coordinate lists `at=[(x,y,z), ...]`. | `grammar/forma_pipe.gbnf` (`spec --gbnf`) |
 | `Forma-DSL` (compact) | `compact`, `dsl`, `forma-dsl`, `b` | Line-oriented imperative statements (`new`, `add`, `sub`, `int`, `bev`, `shl`, `ext`, `ins`, `subdiv`, `mov`, `rot`, `scl`, `z0`, `mir`, `del`, `ckpt`, `rb`, `undo`, `units`). | Built-in EBNF (`spec --dialect compact`) |
 
 ## Core `Forma-Pipe` primitives
@@ -66,6 +66,7 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 | `curves` | `curves` | `bezier([(x,y,z), ...], segs=24)`, `nurbs([(x,y,z), ...], degree=3, segs=32, weights=)`, `extrude2d(outer, z0, z1, holes=...)`, `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` |
 | `uv` | `uv`, `normals` | `smooth(angle=35, weighted=true)`, `flat()`, `unwrap(angle=45, margin=0.01)`, `decimate(ratio=0.5, faces=)` |
 | `remesh` | `remesh` | `remesh(voxel_size=0.0)` (`0` = auto `diag/28`), `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)`, `load("path.glb\|obj\|stl", yup=)` |
+| `lang` | `lang`, `language` | Macros as pipe steps, comparisons and logic, lazy `if(cond, a, b)`, list `+` / `len` / indexing, `min max clamp floor ceil round mod pow lerp`, `rot`/`scale` `about=` pivots. |
 | `scene` | `scene` | Multi-object scene graph export & rendering (`--scene` in CLI, `scene: true` in MCP `export` for `.glb`, `.blend`, `.png`, and `.svg`, `exportSceneBytes()` in JS/TS); `_`-prefixed locals and `del("name")`. |
 
 ## Invariant metrics (`MeshInvariants`)

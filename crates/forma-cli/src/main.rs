@@ -73,7 +73,7 @@ fn main() {
                     }
                     "--topic" | "-t" => {
                         if i + 1 >= args.len() {
-                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene)");
+                            eprintln!("ERR: --topic requires value (deform|curves|uv|remesh|scene|lang)");
                             process::exit(2);
                         }
                         topic = Some(args[i + 1].clone());

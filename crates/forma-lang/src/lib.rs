@@ -69,7 +69,7 @@ pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/forma_pipe.gbnf"
 /// Concise reference for Forma-Pipe (~485 o200k tokens).
 /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
 pub const SPEC_PIPE: &str = r#"Forma-Pipe (Z-up, watertight, default m; scalars persist):
-name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)]; math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi; last exports, export scene=true for .glb/.png/.svg).
+name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)]; math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi if(c,a,b) xs[i]; last exports, export scene=true for .glb/.png/.svg).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
 box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h)
 revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=)
@@ -79,7 +79,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b),metallic=,roughness=) color(r,g,b) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z)
-Topics: deform|curves|uv|remesh|scene"#;
+Topics: deform|curves|uv|remesh|scene|lang"#;
 
 /// Progressive on-demand domain specs (loaded only when requested).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
@@ -120,7 +120,15 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Prefix temporary/helper meshes with `_` (e.g. `_cut = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part with `del(\"name\")`.\n\
              - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). Bare `smooth(35)` auto-smooths parts with no `smooth()`/`flat()`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        "lang" | "language" => Ok(
+            "Forma-Pipe // Language:\n\
+             - Macros: `def f(m, d=1) = m | move(0,0,d)`; use as a pipe step `box(1,1,1) | f(2)` (the piped mesh is the first argument). Recursion needs `if`.\n\
+             - Logic: `< <= > >= == !=`, `and`, `or`, `not`; `if(cond, a, b)` evaluates only the chosen branch.\n\
+             - Lists: `pts + [(1,0)]`, `len(pts)`, `pts[-1][0]` (negative indexes count from the end).\n\
+             - Math: `min(a,b,...)` / `min(list)`, `max`, `clamp(x,lo,hi)`, `floor`, `ceil`, `round`, `mod(a,b)`, `pow(x,y)`, `lerp(a,b,t)` (a `def` with the same name overrides).\n\
+             - Pivots: `rot(rx,ry,rz, about=(x,y,z)|\"center\"|\"base\")`, `scale(s, about=...)`."
+        ),
+        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene, lang)")),
     }
 }
 

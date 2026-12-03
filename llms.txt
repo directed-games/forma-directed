@@ -79,6 +79,6 @@ cargo build --release
 ## MCP Tools (`forma-mcp`, 721 o200k tokens total)
 
 1. `eval({ code, strict? })` — Run transactional Forma-Pipe code (auto-rollback on error; scalar variables persist across calls); returns compact ~100-token diff (`V`, `F`, `WT`, `NM`, `B`, `g` genus, `vol`, `bbox`, `size`, tags, query results).
-2. `inspect({ topic? })` — Return current scene summary without mutating state, or an on-demand domain spec (`deform|curves|uv|remesh|scene`).
+2. `inspect({ topic? })` — Return current scene summary without mutating state, or an on-demand domain spec (`deform|curves|uv|remesh|scene|lang`).
 3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) copy-on-write state control (snapshots both geometry and scalar variables).
 4. `export({ path, part?, scene?, size? })` — Export to `.glb` (PBR + UVs), `.step`, `.3mf`, `.stl`, `.obj`, `.svg` blueprint, `.blend` (via Blender bridge), or render a 4-view `.png` preview (`scene: true` exports/renders all named parts together for `.glb`, `.blend`, `.png`, and `.svg`).
