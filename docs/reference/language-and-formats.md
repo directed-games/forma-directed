@@ -45,7 +45,8 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 | Patterns and symmetry | `mirror(x\|y\|z)`, `array(n, step)` / `pattern_linear(n, step)`, `radial(n, r=, axis=z)` / `pattern_radial(n, r=, axis=z)` |
 | Topology modifiers | `shell(t, open_top=true)`, `subsurf(levels=1, crease=false)`, `bevel(edges, w, segs=1)`, `extrude(faces, d)`, `inset(faces, amt, depth=0)` |
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
-| Materials | `mat(name, color=(r, g, b), metallic=0.1, roughness=0.5, faces=)`, `color(r, g, b)` |
+| Materials | `mat(name, color=(r, g, b), metallic=0.1, roughness=0.5, faces=, alpha=1, emissive=(r, g, b), glow=1, double_sided=false)`, `color(r, g, b)` |
+| Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(35)` / `flat()` as bare statements set scene export defaults; `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
 | Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 
 ## Semantic selectors
@@ -95,7 +96,7 @@ Query via `forma spec --topic <name>`, `npx forma-3d spec --topic <name>`, `GET 
 
 | Format | Extension | Direction | Unit handling | Axis / notes |
 | --- | --- | --- | --- | --- |
-| Binary glTF 2.0 | `.glb` | Import + Export | Scaled to meters (`meters_per_unit()`) | Y-up conversion, PBR materials, triplanar or LSCM UVs; supports multi-node `--scene` / `scene: true`. |
+| Binary glTF 2.0 | `.glb` | Import + Export | Scaled to meters (`meters_per_unit()`) | Y-up conversion, PBR materials (alpha `BLEND`, `emissiveFactor` + `KHR_materials_emissive_strength`, `doubleSided`), node pivots, triplanar or LSCM UVs; supports multi-node `--scene` / `scene: true`. `asset.extras` records `forma_version` and `forma_unit`; scene nodes carry `extras.forma` (`watertight`, `non_manifold_edges`, `components`, `tris`, `size`, `pivot`). |
 | STEP AP214 | `.step`, `.stp` | Export | Declares model unit in header | Faceted B-Rep solid for CAD interoperability. |
 | 3D Manufacturing Format | `.3mf` | Export | Declares `model/@unit` | Ready for modern 3D-printing slicers. |
 | Binary STL | `.stl` | Import + Export | Raw model units (format has no unit field) | Triangulated mesh. |

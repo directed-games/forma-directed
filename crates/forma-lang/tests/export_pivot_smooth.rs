@@ -151,3 +151,19 @@ fn pivot_errors_are_clear() {
     let e = eval_script(&mut s, Dialect::Pipe, "smooth(30, weighted=false)\n").unwrap_err();
     assert!(e.contains("only an angle"), "{e}");
 }
+
+#[test]
+fn glb_carries_provenance_and_per_node_qa_extras() {
+    let s = run("units(\"mm\")\npivot(\"base\")\nbolt = cyl(5, 40)\n");
+    let json = glb_json(&s.export_scene_glb_bytes(true).unwrap());
+    let asset = &json["asset"]["extras"];
+    assert_eq!(asset["forma_unit"], "mm");
+    assert_eq!(asset["forma_version"], env!("CARGO_PKG_VERSION"));
+    assert!(json["asset"]["generator"].as_str().unwrap().starts_with("forma-core "));
+    let forma = &node(&json, "bolt")["extras"]["forma"];
+    assert_eq!(forma["watertight"], true);
+    assert_eq!(forma["non_manifold_edges"], 0);
+    assert_eq!(forma["components"], 1);
+    assert_eq!(forma["pivot"], "base");
+    assert!((forma["size"][2].as_f64().unwrap() - 40.0).abs() < 1e-9, "size is in model units");
+}

@@ -27,6 +27,8 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `--no-strict` | Disabled | Yes | Yes | Disable strict invariant rejection and exit code `3`. |
 | `--json` | Disabled | Yes | Yes | Print full `Observation` JSON to stdout instead of compact text. |
 | `--scene` | Disabled | Yes | Yes | Export/render/draw all named parts together (`.glb`, `.blend`, `.png`, `.svg`) instead of only the last assigned part. |
+| `--pivot <origin\|center\|base>` | `origin` | Yes | Yes | Default glTF node origin for every part (`.glb`/`.blend`): geometry is written relative to the pivot and the node is translated to it, so world placement is unchanged. `base` is the bottom centre engines expect. A script `pivot(...)` statement or `part \| pivot(...)` overrides it. |
+| `--smooth <deg>` | Off | Yes | Yes | Default export auto-smooth angle for parts that never call `smooth()` / `flat()` (`0` = off). A script `smooth(...)` statement overrides it. |
 | `--out`, `-o <path>` | None | Yes | Yes | Export mesh (`.glb`, `.obj`, `.stl`, `.3mf`, `.step`, `.blend` via Blender bridge). |
 | `--render <path.png>` | None | Yes | Yes | Render PNG preview alongside `eval`. |
 | `--view <view>` | `quad` | Yes | Yes | Camera view for `--render` / `render`: `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |

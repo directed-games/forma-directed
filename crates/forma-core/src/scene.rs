@@ -308,6 +308,21 @@ impl Scene {
         crate::export::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))
     }
 
+    /// Per-node glTF `extras`: the part's validity and size (in model units) and its export pivot, so a
+    /// downstream importer or QA step can trust the asset without re-checking it.
+    fn node_extras(&self, mesh: &PolyMesh, inv: &MeshInvariants) -> serde_json::Value {
+        serde_json::json!({
+            "forma": {
+                "watertight": inv.watertight,
+                "non_manifold_edges": inv.non_manifold_edges,
+                "components": inv.components,
+                "tris": inv.tris,
+                "size": inv.size,
+                "pivot": mesh.pivot.unwrap_or(self.export_settings.pivot).label(),
+            }
+        })
+    }
+
     /// glTF writer options for this scene: model unit plus the scene's export settings.
     pub fn glb_options(&self, yup: bool) -> GlbOptions {
         GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
@@ -322,7 +337,7 @@ impl Scene {
                 name: name.as_str(),
                 mesh: entry.mesh.as_ref(),
                 translation: [0.0, 0.0, 0.0],
-                extras: None,
+                extras: Some(self.node_extras(&entry.mesh, &entry.inv)),
             })
             .collect();
         crate::export::write_glb_nodes(&nodes, &self.glb_options(yup)).map_err(SceneError::OpFailed)

@@ -500,7 +500,11 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
 
     let node_indices: Vec<usize> = (0..gltf_nodes.len()).collect();
     let mut root = serde_json::json!({
-        "asset": {"version": "2.0", "generator": "forma-core 0.4", "extras": {"forma_yup": yup}},
+        "asset": {
+            "version": "2.0",
+            "generator": concat!("forma-core ", env!("CARGO_PKG_VERSION")),
+            "extras": {"forma_yup": yup, "forma_unit": opts.unit.symbol(), "forma_version": env!("CARGO_PKG_VERSION")}
+        },
         "scene": 0,
         "scenes": [{"nodes": node_indices}],
         "nodes": gltf_nodes,
