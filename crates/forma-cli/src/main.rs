@@ -3,6 +3,7 @@
 //! Usage:
 //!   forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--scene] [--pivot origin|center|base] [--smooth DEG] [--out FILE] [--render PNG] [--draw SVG] [file|-]
 //!   forma render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]
+//!   forma render [--scene] --yaw 45 --pitch 20 [--camera ortho|persp] [camera flags] --out view.png [file|-]
 //!   forma draw [--scene] --out blueprint.svg [file|-]
 //!   forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]
 //!   forma version | --version | -V
@@ -25,10 +26,19 @@ fn print_help() {
          USAGE:\n\
            forma eval [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--strict|--no-strict] [--json] [--scene] [--pivot origin|center|base] [--smooth DEG] [--out path.(glb|obj|stl|3mf|step|blend)] [--render preview.png] [--size 512] [--view quad|front|back|right|left|top|iso] [--draw blueprint.svg] [file|-]\n\
            forma render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n\
+           forma render [--scene] --yaw 45 --pitch 20 [camera flags] --out view.png [file|-]\n\
            forma draw [--scene] --out blueprint.svg [file|-]\n\
            forma spec [--dialect pipe|compact] [--topic TOPIC] [--gbnf]\n\
            forma version | --version | -V\n\
            forma --help\n\
+         \n\
+         CAMERA RENDER (any of these flags switches --render / `forma render` from the 4-view sheet to one camera):\n\
+           --camera ortho|persp   --yaw DEG (0 = from -Y, 90 = from -X)   --pitch DEG (elevation; 90 = top down)\n\
+           --size N | --width W --height H   --fit 1.1   --target x,y,z\n\
+           --ortho-scale S (world units across the longer side)   --fov 35   --distance D (persp)\n\
+           --sun camera-left|x,y,z  --sun-color r,g,b  --sun-strength 4.5  --sun-angle 5  --shadows true|false\n\
+           --sky r,g,b  --sky-strength 0.9  --ground none|r,g,b  --ground-z Z  --exposure STOPS  --ss 1..4\n\
+           Fix --target with --ortho-scale (or --distance) to keep the framing identical between runs.\n\
          \n\
          EXIT CODES:\n\
            0  Success\n\
@@ -138,6 +148,10 @@ fn main() {
     let mut draw_path: Option<PathBuf> = None;
     let mut render_size: usize = 512;
     let mut render_view: String = "quad".into();
+    let mut view_flag_given = false;
+    let mut size_given = false;
+    let mut camera: Option<forma_core::view::ViewOpts> = None;
+    let mut camera_size_given = false;
     let mut in_file: Option<String> = None;
 
     let mut i = 1;
@@ -204,6 +218,7 @@ fn main() {
                     eprintln!("ERR: invalid --size '{}': expected positive integer", args[i + 1]);
                     process::exit(2);
                 });
+                size_given = true;
                 i += 2;
             }
             "--view" => {
@@ -212,6 +227,20 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                view_flag_given = true;
+                i += 2;
+            }
+            flag if flag.strip_prefix("--").is_some_and(|k| k != "size" && forma_core::view::VIEW_OPT_KEYS.contains(&k)) => {
+                let key = &flag[2..];
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("ERR: {flag} requires a value");
+                    process::exit(2);
+                };
+                if let Err(e) = camera.get_or_insert_with(Default::default).set_opt(key, val) {
+                    eprintln!("ERR: --{e}");
+                    process::exit(2);
+                }
+                camera_size_given |= key == "width" || key == "height";
                 i += 2;
             }
             "--strict" => {
@@ -269,6 +298,22 @@ fn main() {
         eprintln!("ERR: `forma render` requires `--out preview.png`");
         process::exit(2);
     }
+    if let Some(cam) = camera.as_mut() {
+        if view_flag_given {
+            eprintln!("ERR: --view picks a preset of the 4-view sheet and cannot be combined with camera flags (--yaw, --pitch, --camera, ...)");
+            process::exit(2);
+        }
+        if render_path.is_none() {
+            eprintln!("ERR: camera flags need a PNG target (--render view.png, or `forma render --out view.png`)");
+            process::exit(2);
+        }
+        if size_given && !camera_size_given {
+            if let Err(e) = cam.set_opt("size", &render_size.to_string()) {
+                eprintln!("ERR: --{e}");
+                process::exit(2);
+            }
+        }
+    }
     if is_draw_cmd && draw_path.is_none() {
         eprintln!("ERR: `forma draw` requires `--out blueprint.svg`");
         process::exit(2);
@@ -314,7 +359,9 @@ fn main() {
                 }
             }
             if let Some(ref png) = render_path {
-                let res = if export_scene {
+                let res = if let Some(ref cam) = camera {
+                    scene.render_camera(png, None, export_scene, cam)
+                } else if export_scene {
                     scene.render_preview_scene_view(png, render_size, &render_view)
                 } else {
                     scene.render_preview_view(png, None, render_size, &render_view)

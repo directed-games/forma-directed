@@ -33,6 +33,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `--render <path.png>` | None | Yes | Yes | Render PNG preview alongside `eval`. |
 | `--view <view>` | `quad` | Yes | Yes | Camera view for `--render` / `render`: `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
 | `--size <px>` | `512` | Yes | Yes | Output PNG dimension in pixels (`quad` renders 4-view preview at `size`). |
+| `--yaw`, `--pitch`, `--camera`, ... | None | Yes | No | Camera flags: any of them switches `--render` / `render` from the preview sheet to one free camera (see [Camera render](#camera-render-native-only)). Cannot be combined with `--view`. |
 | `--draw <path.svg>` | None | Yes | Yes | Emit 3-view orthographic SVG engineering drawing. |
 | `[file\|-]` | stdin | Yes | Yes | Script file path; reads stdin when omitted or `-`. |
 
@@ -42,6 +43,31 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 
 - Native: `forma render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 - WASM: `forma-3d render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
+
+### Camera render (native only)
+
+`forma render [--scene] --yaw 45 --pitch 20 [camera flags] --out view.png [file|-]`, or the same flags with `eval --render view.png`.
+
+One PNG from a free camera, for comparing a model against a reference image from the same angle. It shades with smooth normals, metallic/roughness, emission, a sun with soft shadows and a sky fill. The same script and flags always give the same bytes.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--camera ortho\|persp` | `ortho` | Projection. |
+| `--yaw <deg>` | `45` | Where the camera stands around the Z axis: `0` on -Y looking toward +Y (front), `90` on -X, `180` on +Y (back). |
+| `--pitch <deg>` | `55` | Elevation above the horizon: `0` level, `90` straight down. |
+| `--size <px>` / `--width <px>` `--height <px>` | `768` | Image size, up to 4096. |
+| `--target <x,y,z>` | framed centre | Point the camera looks at. |
+| `--fit <factor>` | `1.1` | Margin around the model when the view is framed automatically. |
+| `--ortho-scale <units>` | fits the model | World units across the longer image side (`ortho`). |
+| `--fov <deg>` / `--distance <units>` | `35` / fits the model | Vertical field of view and camera distance from the target (`persp`). |
+| `--sun camera-left\|<x,y,z>` | `camera-left` | Direction toward the sun. `camera-left` turns with the camera. |
+| `--sun-color <r,g,b>` `--sun-strength <w>` `--sun-angle <deg>` | `1,0.82,0.58` / `4.5` / `5` | Sun colour, irradiance and disc size (wider = softer shadows). |
+| `--shadows true\|false` | `true` | Sun shadows. |
+| `--sky <r,g,b>` `--sky-strength <s>` | `0.62,0.74,0.95` / `0.9` | Background and fill light. |
+| `--ground none\|<r,g,b>` `--ground-z <z>` | `none` / lowest point | Infinite ground plane that receives shadows. |
+| `--exposure <stops>` `--ss <1..4>` | `0` / `2` | Exposure and supersampling per axis. |
+
+Automatic framing changes when the model's bounds change. To keep the framing identical from one run to the next, pass `--target` together with `--ortho-scale` (or `--distance` for `persp`). With `--scene` every named part is drawn; without it, the last modified part. The default material is close to the default sky colour, so give parts a `mat(...)` or change `--sky` when the outline matters.
 
 ### `draw`
 
@@ -76,6 +102,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | In-script `units("mm")` declaration | Yes | Yes | Portable across every runtime surface. |
 | CLI `--unit` / `-u` flag | Yes | Yes | Sets initial unit before evaluating the script. |
 | CLI `--view` single-angle PNG flag | Yes | Yes | Both CLIs support `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
+| CLI camera flags (`--yaw`, `--pitch`, `--camera`, ...) | Yes | No | Free-camera PNG render; not yet exported from the WASM module or wired into `bin/forma.mjs`. |
 | `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.png`, `.svg` | Yes | Yes | Identical exporters and software rasterizer. |
 | `.blend` stock-Blender bridge export | Yes | Yes (Node CLI/MCP) | Uses local Blender (`BLENDER_BIN` or `blender` on `PATH`). |
 | Built-in `mcp` subcommand | Separate binary (`forma-mcp`) | Yes (`forma-3d mcp`) | Native builds separate `forma` and `forma-mcp` binaries. |

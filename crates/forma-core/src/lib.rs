@@ -27,6 +27,7 @@ pub mod selector;
 pub mod spatial;
 pub mod units;
 pub mod uv;
+pub mod view;
 
 pub use export::{ExportSettings, GlbOptions};
 pub use invariants::MeshInvariants;

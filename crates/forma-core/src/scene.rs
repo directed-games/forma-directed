@@ -285,6 +285,47 @@ impl Scene {
         crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
     }
 
+    /// Render one camera view (any yaw/pitch, ortho or perspective) to PNG bytes: every named part
+    /// when `all_parts`, otherwise `part_opt` or the last modified part. Parts keep their own
+    /// smoothing; those that set none use the scene's export default.
+    pub fn render_camera_bytes(
+        &self,
+        part_opt: Option<&str>,
+        all_parts: bool,
+        opts: &crate::view::ViewOpts,
+    ) -> Result<Vec<u8>, SceneError> {
+        let meshes: Vec<&PolyMesh> = if all_parts {
+            self.parts.values().map(|p| &*p.mesh).collect()
+        } else if let Some(name) = part_opt {
+            vec![&**self.get_part(name)?]
+        } else if let Some(last) = self.last_part_name() {
+            vec![&*self.parts[last].mesh]
+        } else {
+            self.parts.values().map(|p| &*p.mesh).collect()
+        };
+        if meshes.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        let mut opts = opts.clone();
+        if opts.default_smooth_deg.is_none() {
+            opts.default_smooth_deg = self.export_settings.smooth_deg;
+        }
+        let img = crate::view::render_view(&meshes, &opts).map_err(SceneError::OpFailed)?;
+        Ok(crate::view::png_bytes(&img))
+    }
+
+    /// [`Scene::render_camera_bytes`] written to a PNG file.
+    pub fn render_camera(
+        &self,
+        path: &Path,
+        part_opt: Option<&str>,
+        all_parts: bool,
+        opts: &crate::view::ViewOpts,
+    ) -> Result<(), SceneError> {
+        let bytes = self.render_camera_bytes(part_opt, all_parts, opts)?;
+        std::fs::write(path, bytes).map_err(|e| SceneError::OpFailed(format!("write {}: {e}", path.display())))
+    }
+
     pub fn export_blueprint_svg(&self, path: &Path, part_opt: Option<&str>) -> Result<(), SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
         let title = part_opt.or_else(|| self.last_part_name()).unwrap_or("forma_part");
