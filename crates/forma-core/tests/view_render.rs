@@ -97,8 +97,16 @@ fn yaw_and_pitch_place_the_camera_where_documented() {
     assert!(is_blue(px(&side, 60, 30)), "side centre {:?}", px(&side, 60, 30));
 
     // Pitch 90: top down, +X still to the right.
-    let top = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 90.0, ..base }).unwrap();
+    let top = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 90.0, ..base.clone() }).unwrap();
     assert!(is_red(px(&top, 90, 30)) && is_blue(px(&top, 30, 30)));
+
+    // Yaw still turns a top-down or bottom-up view, and agrees with the view just off vertical.
+    for pitch in [90.0, -90.0] {
+        let turned = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 180.0, pitch_deg: pitch, ..base.clone() }).unwrap();
+        assert!(is_blue(px(&turned, 90, 30)) && is_red(px(&turned, 30, 30)), "pitch {pitch}");
+        let nearly = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 180.0, pitch_deg: pitch * 0.999, ..base.clone() }).unwrap();
+        assert!(is_blue(px(&nearly, 90, 30)) && is_red(px(&nearly, 30, 30)), "pitch {pitch} (nearly)");
+    }
 }
 
 #[test]

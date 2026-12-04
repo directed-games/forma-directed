@@ -255,10 +255,15 @@ fn gather(meshes: &[&PolyMesh], default_smooth_deg: Option<f64>) -> (Vec<Tri>, V
 
 /// Orthonormal basis (right, up, forward) looking along `fwd` with Z as world up.
 fn basis(fwd: Vec3) -> (Vec3, Vec3, Vec3) {
+    basis_or(fwd, Vec3::new(1.0, 0.0, 0.0))
+}
+
+/// [`basis`] with the `right` vector to use when `fwd` is vertical and Z cannot define it.
+fn basis_or(fwd: Vec3, vertical_right: Vec3) -> (Vec3, Vec3, Vec3) {
     let f = fwd.normalized();
     let mut r = f.cross(Vec3::new(0.0, 0.0, 1.0));
     if r.len_sq() < 1e-12 {
-        r = Vec3::new(1.0, 0.0, 0.0);
+        r = vertical_right;
     }
     let r = r.normalized();
     (r, r.cross(f), f)
@@ -324,7 +329,10 @@ fn mesh_bounds(tris: &[Tri]) -> (Vec3, Vec3) {
 
 /// Frame the camera: explicit target/scale/distance, or the projected bounds of the meshes times `fit`.
 fn make_camera(opts: &ViewOpts, tris: &[Tri], w: u32, h: u32) -> Camera {
-    let (right, up, fwd) = basis(-opts.cam_dir());
+    // Straight up or down, yaw still turns the image: use the right vector the camera has just
+    // before it reaches the vertical.
+    let yaw = opts.yaw_deg.to_radians();
+    let (right, up, fwd) = basis_or(-opts.cam_dir(), Vec3::new(yaw.cos(), -yaw.sin(), 0.0));
     let (lo, hi) = mesh_bounds(tris);
     let centre = (lo + hi) * 0.5;
     let aspect = w as f64 / h as f64;
