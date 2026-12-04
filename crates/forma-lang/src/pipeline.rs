@@ -2002,6 +2002,24 @@ impl<'a> Parser<'a> {
 
     fn apply_pipe_op(
         &mut self,
+        mesh: PolyMesh,
+        op_name: &str,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        line: usize,
+    ) -> Result<PolyMesh, String> {
+        // A group() stays a group through ops that rebuild the mesh shell by shell (bevel,
+        // subsurf, decimate, ...). Remeshing fuses the shells into one surface, so it does not.
+        let was_group = mesh.assembly;
+        let mut out = self.apply_pipe_op_inner(mesh, op_name, pos, kw, line)?;
+        if was_group && op_name != "remesh" {
+            out.assembly = true;
+        }
+        Ok(out)
+    }
+
+    fn apply_pipe_op_inner(
+        &mut self,
         mut mesh: PolyMesh,
         op_name: &str,
         pos: Vec<Val>,

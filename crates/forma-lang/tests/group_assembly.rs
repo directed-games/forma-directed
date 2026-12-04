@@ -142,3 +142,27 @@ fn a_group_exports_to_glb() {
     assert_eq!(&bytes[..4], b"glTF");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ops_that_rebuild_each_shell_keep_the_group() {
+    for op in ["bevel(all, 0.05)", "subsurf(1)", "decimate(0.9)", "extrude(top, 0.2)", "smooth(30)", "array(3, (3, 0, 0))"] {
+        let (s, obs) = run_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b) | {op}\n"));
+        assert!(s.get_part("g").unwrap().assembly, "{op}");
+        assert!(obs.text.contains("shells, not boolean-merged"), "{op}: {}", obs.text);
+    }
+}
+
+#[test]
+fn remesh_fuses_a_group_into_one_solid() {
+    let (s, obs) = run_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b) | remesh(0.1)\n"));
+    assert!(!s.get_part("g").unwrap().assembly);
+    assert_eq!(obs.parts["g"].components, 1);
+}
+
+#[test]
+fn ops_that_need_a_boolean_say_so_for_a_group() {
+    for op in ["mirror(x)", "array(2, (0.3, 0, 0))", "bisect((0, 0, 1), 0)"] {
+        let e = err_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b) | {op}\n"));
+        assert!(e.contains("group() assembly"), "{op}: {e}");
+    }
+}
