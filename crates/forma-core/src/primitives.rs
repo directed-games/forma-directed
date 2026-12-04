@@ -578,6 +578,178 @@ pub fn make_loft(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, op_id: u32) -
     Ok(m)
 }
 
+/// Rings sampled between two neighbouring sections of a smooth loft, counting the upper section.
+const SMOOTH_LOFT_RINGS_PER_SPAN: usize = 6;
+
+/// Loft through the sections. With `smooth`, the wall follows a clamped cubic B-spline along Z
+/// that passes through every section (quadratic for 3 sections) instead of running straight from
+/// one section to the next; `SMOOTH_LOFT_RINGS_PER_SPAN` rings are sampled per span. Each section
+/// ring itself is unchanged. With fewer than 3 sections there is nothing to smooth.
+pub fn make_loft_ex(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, smooth: bool, op_id: u32) -> Result<PolyMesh, String> {
+    if !smooth || sections.len() < 3 {
+        return make_loft(sections, segs, op_id);
+    }
+    let segs = segs.clamp(8, 128);
+    let mut ordered = sections.to_vec();
+    ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let ns = ordered.len();
+    let (z0, zl) = (ordered[0].0, ordered[ns - 1].0);
+    let min_gap = (zl - z0).abs() * 1e-9 + 1e-12;
+    if !z0.is_finite() || !zl.is_finite() || ordered.windows(2).any(|w| w[1].0 - w[0].0 <= min_gap) {
+        return Err("loft(smooth=true) sections must have distinct, finite z".into());
+    }
+    // grid[k][i] = point i of section k; points with the same i form one column up the wall.
+    let mut grid: Vec<Vec<Vec3>> = Vec::with_capacity(ns);
+    for (z, prof) in &ordered {
+        let resampled = resample_closed_2d(prof, segs)?;
+        grid.push(resampled.into_iter().map(|(x, y)| Vec3::new(x, y, *z)).collect());
+    }
+
+    // Clamped B-spline along Z: parameters proportional to z, knots by averaging (The NURBS Book, 9.8).
+    let deg = 3.min(ns - 1);
+    let params: Vec<f64> = ordered.iter().map(|(z, _)| (z - z0) / (zl - z0)).collect();
+    let mut knots = vec![0.0; ns + deg + 1];
+    for k in knots.iter_mut().skip(ns) {
+        *k = 1.0;
+    }
+    for j in 1..ns - deg {
+        knots[j + deg] = params[j..j + deg].iter().sum::<f64>() / deg as f64;
+    }
+    let mut interp = vec![0.0; ns * ns];
+    for (r, &t) in params.iter().enumerate() {
+        let span = bspline_find_span(&knots, deg, ns, t);
+        for (q, &v) in bspline_basis(&knots, deg, span, t).iter().enumerate() {
+            interp[r * ns + span - deg + q] = v;
+        }
+    }
+    let mut ctrl: Vec<Vec<Vec3>> = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let col: Vec<Vec3> = (0..ns).map(|k| grid[k][i]).collect();
+        ctrl.push(solve_dense_vec3(interp.clone(), col, ns).ok_or("loft: sections cannot be interpolated smoothly")?);
+    }
+
+    let mut ring_pts: Vec<Vec<Vec3>> = Vec::with_capacity((ns - 1) * SMOOTH_LOFT_RINGS_PER_SPAN + 1);
+    for k in 0..ns {
+        if k > 0 {
+            for s in 1..SMOOTH_LOFT_RINGS_PER_SPAN {
+                let t = params[k - 1] + (params[k] - params[k - 1]) * s as f64 / SMOOTH_LOFT_RINGS_PER_SPAN as f64;
+                let span = bspline_find_span(&knots, deg, ns, t);
+                let basis = bspline_basis(&knots, deg, span, t);
+                ring_pts.push(
+                    ctrl.iter()
+                        .map(|c| basis.iter().enumerate().fold(Vec3::ZERO, |p, (q, &b)| p + c[span - deg + q] * b))
+                        .collect(),
+                );
+            }
+        }
+        ring_pts.push(grid[k].clone());
+    }
+
+    let mut m = PolyMesh::new();
+    let rings: Vec<Vec<usize>> = ring_pts.iter().map(|r| r.iter().map(|&p| m.add_vert(p)).collect()).collect();
+    for s in 0..(rings.len() - 1) {
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            m.add_face(
+                smallvec![rings[s][i], rings[s][j], rings[s + 1][j], rings[s + 1][i]],
+                op_id,
+                Some("loft"),
+            );
+        }
+    }
+    let bot_rev: smallvec::SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();
+    m.add_face(bot_rev, op_id, Some("bottom"));
+    let top_f: smallvec::SmallVec<[usize; 4]> = rings.last().unwrap().iter().copied().collect();
+    m.add_face(top_f, op_id, Some("top"));
+    m.ensure_outward_winding();
+    Ok(m)
+}
+
+/// Knot span containing `t` (The NURBS Book, A2.1).
+fn bspline_find_span(knots: &[f64], deg: usize, n_ctrl: usize, t: f64) -> usize {
+    let n = n_ctrl - 1;
+    if t >= knots[n + 1] {
+        return n;
+    }
+    if t <= knots[deg] {
+        return deg;
+    }
+    let (mut lo, mut hi) = (deg, n + 1);
+    let mut mid = (lo + hi) / 2;
+    while t < knots[mid] || t >= knots[mid + 1] {
+        if t < knots[mid] {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+        mid = (lo + hi) / 2;
+    }
+    mid
+}
+
+/// The `deg + 1` basis functions that are non-zero on `span` at `t` (The NURBS Book, A2.2).
+fn bspline_basis(knots: &[f64], deg: usize, span: usize, t: f64) -> Vec<f64> {
+    let mut n = vec![0.0; deg + 1];
+    let mut left = vec![0.0; deg + 1];
+    let mut right = vec![0.0; deg + 1];
+    n[0] = 1.0;
+    for j in 1..=deg {
+        left[j] = t - knots[span + 1 - j];
+        right[j] = knots[span + j] - t;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let den = right[r + 1] + left[j - r];
+            let tmp = if den.abs() > 1e-300 { n[r] / den } else { 0.0 };
+            n[r] = saved + right[r + 1] * tmp;
+            saved = left[j - r] * tmp;
+        }
+        n[j] = saved;
+    }
+    n
+}
+
+/// Solve the dense system `A x = b` (`a` row-major `n` x `n`) with partial pivoting.
+fn solve_dense_vec3(mut a: Vec<f64>, mut b: Vec<Vec3>, n: usize) -> Option<Vec<Vec3>> {
+    for col in 0..n {
+        let mut piv = col;
+        for r in col + 1..n {
+            if a[r * n + col].abs() > a[piv * n + col].abs() {
+                piv = r;
+            }
+        }
+        if a[piv * n + col].abs() < 1e-14 {
+            return None;
+        }
+        if piv != col {
+            for c in 0..n {
+                a.swap(col * n + c, piv * n + c);
+            }
+            b.swap(col, piv);
+        }
+        let d = a[col * n + col];
+        for r in col + 1..n {
+            let f = a[r * n + col] / d;
+            if f == 0.0 {
+                continue;
+            }
+            for c in col..n {
+                a[r * n + c] -= f * a[col * n + c];
+            }
+            let bc = b[col];
+            b[r] = b[r] - bc * f;
+        }
+    }
+    let mut x = vec![Vec3::ZERO; n];
+    for r in (0..n).rev() {
+        let mut acc = b[r];
+        for c in r + 1..n {
+            acc = acc - x[c] * a[r * n + c];
+        }
+        x[r] = acc / a[r * n + r];
+    }
+    Some(x)
+}
+
 /// Watertight 3D-printable helical screw thread shaft aligned with Z (z in [0, pitch * turns]).
 /// Uses smooth trapezoidal V-thread radial displacement with clean entry/exit runout tapers.
 pub fn make_thread(
