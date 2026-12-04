@@ -14,7 +14,13 @@
 //! - `coincident`: same-facing coplanar faces shared by two parts, i.e. z-fighting (fail). Downward
 //!   faces lying on the ground plane are ignored.
 //! - `tris`, `materials`, `size`, `grounded`: optional budgets from the manifest.
+//!
+//! The crate also holds [`refs`] and the `forma-ref` binary: reference images mapped to camera
+//! views, for measuring a subject and scoring a model against it.
+pub mod mask;
+pub mod png;
 pub mod qa;
+pub mod refs;
 
 use forma_core::{ExportSettings, Pivot, PolyMesh, Scene, Unit};
 use forma_lang::{eval_script, Dialect};
