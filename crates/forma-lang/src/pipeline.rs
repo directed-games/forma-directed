@@ -480,6 +480,18 @@ fn is_builtin_name(name: &str) -> bool {
         )
 }
 
+/// The `axis=` of cyl/cone/pipe: 'z' when absent, otherwise it must be x, y or z. A bare `y`
+/// is the string "y" only while no variable or macro parameter has that name, so anything
+/// else is an error instead of a silent fall back to Z.
+fn prim_axis(v: Option<&Val>, ctx: &str) -> Result<char, String> {
+    match v {
+        None => Ok('z'),
+        Some(Val::Str(s)) if matches!(s.to_lowercase().as_str(), "x" | "y" | "z") => Ok(s.to_lowercase().chars().next().unwrap_or('z')),
+        Some(Val::Str(s)) => Err(format!("{ctx}: axis must be x, y or z (got '{s}')")),
+        Some(_) => Err(format!("{ctx}: axis must be x, y or z (got a value; if a variable is named x, y or z, write axis=\"y\")")),
+    }
+}
+
 fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "deg" | "rad" => &["x"],
@@ -1699,14 +1711,9 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(2, &["segs", "segments", "sides"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cyl", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cylinder(r, h, segs, op_id);
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(3))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
+                match prim_axis(kw.get("axis").or_else(|| pos.get(3)), &ctx)? {
+                    'x' => m.rotate_deg(0.0, 90.0, 0.0),
+                    'y' => m.rotate_deg(90.0, 0.0, 0.0),
                     _ => {}
                 }
                 m
@@ -1721,12 +1728,10 @@ impl<'a> Parser<'a> {
                 let segs = whole_count(get_num_any(3, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "cone", "segs", segs, 3, 128);
                 let mut m = forma_core::primitives::make_cone(r0, r1, h, segs, op_id);
-                if let Some(ax) = kw.get("axis").and_then(|v| v.as_str(&ctx).ok()) {
-                    match ax.to_lowercase().as_str() {
-                        "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                        "y" => m.rotate_deg(90.0, 0.0, 0.0),
-                        _ => {}
-                    }
+                match prim_axis(kw.get("axis"), &ctx)? {
+                    'x' => m.rotate_deg(0.0, 90.0, 0.0),
+                    'y' => m.rotate_deg(90.0, 0.0, 0.0),
+                    _ => {}
                 }
                 m
             }
@@ -1823,14 +1828,9 @@ impl<'a> Parser<'a> {
                 warn_if_clamped(self.scene, "pipe", "segs", segs, 6, 128);
                 let mut m = forma_core::primitives::make_pipe(r_out, r_in, h, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
-                let axis = kw
-                    .get("axis")
-                    .or_else(|| pos.get(4))
-                    .and_then(|v| v.as_str(&ctx).ok())
-                    .unwrap_or("z");
-                match axis.to_lowercase().as_str() {
-                    "x" => m.rotate_deg(0.0, 90.0, 0.0),
-                    "y" => m.rotate_deg(90.0, 0.0, 0.0),
+                match prim_axis(kw.get("axis").or_else(|| pos.get(4)), &ctx)? {
+                    'x' => m.rotate_deg(0.0, 90.0, 0.0),
+                    'y' => m.rotate_deg(90.0, 0.0, 0.0),
                     _ => {}
                 }
                 m

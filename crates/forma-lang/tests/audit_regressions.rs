@@ -370,3 +370,30 @@ fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
         obs_c.warnings
     );
 }
+
+/// `axis=y` inside `def f(x, y)` (or after `y = 5`) passed a number, which was silently ignored
+/// and left the cylinder along Z. A bad axis is now an error; the bare word still works.
+#[test]
+fn prim_axis_rejects_a_value_that_is_not_x_y_or_z() {
+    let size = |src: &str| {
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, src).unwrap().parts["a"].size
+    };
+    for src in ["a = cyl(0.3, 2, axis=y)", "a = cyl(0.3, 2, axis=\"Y\")", "a = cone(0.3, 0.1, 2, axis=y)", "a = pipe(0.3, 0.2, 2, axis=y)"] {
+        let sz = size(src);
+        assert!((sz[1] - 2.0).abs() < 1e-9 && (sz[2] - 0.6).abs() < 1e-9, "{src}: {sz:?}");
+    }
+    assert!((size("a = cyl(0.3, 2)")[2] - 2.0).abs() < 1e-9);
+
+    for src in [
+        "y = 5\na = cyl(0.3, 2, axis=y)",
+        "def d(x, y) = cyl(0.3, 2, axis=y)\na = d(1, 2)",
+        "a = cyl(0.3, 2, axis=\"q\")",
+        "a = cone(0.3, 0.1, 2, axis=7)",
+        "a = pipe(0.3, 0.2, 2, axis=(1, 0, 0))",
+    ] {
+        let mut s = Scene::new();
+        let e = eval_script(&mut s, Dialect::Pipe, src).expect_err(src);
+        assert!(e.contains("axis must be x, y or z"), "{src}: {e}");
+    }
+}
