@@ -47,6 +47,7 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 | Transforms and placement | `move(x, y, z)`, `rot(rx, ry, rz)`, `scale(sx, sy, sz)`, `align(x\|y\|z, min\|center\|max, val)`, `on(base, gap=0)`, `align_z0(z)` |
 | Materials | `mat(name, color=(r, g, b), metallic=0.1, roughness=0.5, faces=, alpha=1, emissive=(r, g, b), glow=1, double_sided=false)`, `color(r, g, b)` |
 | Export pivots & smoothing | `pivot("origin"\|"center"\|"base")` and `smooth(35)` / `flat()` as bare statements set scene export defaults; `part \| pivot("base")` or `part \| pivot((x, y, z))` sets one part's glTF node origin |
+| Assemblies without booleans | `group(a, b, ...)` or `group([list])` joins closed solids that touch or overlap into one part without a boolean; `--strict` accepts it as long as each shell is closed and does not cut through itself. Transforms and materials keep the group; `add`/`cut`/`intersect` reject one (boolean the members first) |
 | Queries, state, and units | `clearance(a, b)`, `section(part, z)`, `units("m\|cm\|mm\|um\|in\|ft")`, `checkpoint(tag)`, `rollback(tag)`, `undo()`, `del(name)` |
 
 ## Semantic selectors

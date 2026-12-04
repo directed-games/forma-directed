@@ -118,7 +118,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
                - `.glb` / `.blend`: export all named parts as separate scene nodes with shared mesh instancing.\n\
                - `.png` / `.svg`: render or draw all named scene parts together with their materials (no need to boolean-merge a dummy assembly).\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_cut = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part with `del(\"name\")`.\n\
-             - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). Bare `smooth(35)` auto-smooths parts with no `smooth()`/`flat()`."
+             - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). Bare `smooth(35)` auto-smooths parts with no `smooth()`/`flat()`.
+             - `group(a, b, ...)` or `group([list])`: one part from closed solids that touch or overlap, without a boolean (cloth folds, rope coils, props planted in a base). `--strict` accepts it; each shell must still be closed. Use `add` when a single skin matters (3D printing); booleans reject a group."
         ),
         "lang" | "language" => Ok(
             "Forma-Pipe // Language:\n\

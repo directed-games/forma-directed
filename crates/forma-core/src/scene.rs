@@ -65,7 +65,7 @@ impl CachedPart {
 
     fn overlap_check(&self) -> OverlapCheck {
         *self.overlap.get_or_init(|| {
-            if self.inv.components > 1 {
+            if self.inv.components > 1 && !self.mesh.assembly {
                 crate::boolean::check_overlapping_components(&self.mesh)
             } else {
                 OverlapCheck::Clear
@@ -75,10 +75,14 @@ impl CachedPart {
 
     fn self_ix_check(&self) -> OverlapCheck {
         *self.self_ix.get_or_init(|| {
-            crate::boolean::check_self_intersections(
-                &self.mesh,
-                crate::boolean::SELF_INTERSECTION_BUDGET,
-            )
+            if self.mesh.assembly {
+                crate::boolean::check_shell_self_intersections(&self.mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
+            } else {
+                crate::boolean::check_self_intersections(
+                    &self.mesh,
+                    crate::boolean::SELF_INTERSECTION_BUDGET,
+                )
+            }
         })
     }
 }
@@ -519,7 +523,7 @@ impl Scene {
             mesh.flip_winding();
             inv = MeshInvariants::compute(&mesh);
         }
-        let mut cached_overlap = if inv.components <= 1 {
+        let mut cached_overlap = if inv.components <= 1 || mesh.assembly {
             Some(OverlapCheck::Clear)
         } else {
             None
@@ -556,7 +560,7 @@ impl Scene {
                     ),
                 });
             }
-            let overlap = if inv.components > 1 {
+            let overlap = if inv.components > 1 && !mesh.assembly {
                 crate::boolean::check_overlapping_components(&mesh)
             } else {
                 OverlapCheck::Clear
@@ -565,7 +569,7 @@ impl Scene {
                 return Err(SceneError::InvariantViolation {
                     part: name,
                     reason: format!(
-                        "overlapping/self-intersecting multi-shell mesh ({} components overlap; use union=true or separate instances)",
+                        "overlapping/self-intersecting multi-shell mesh ({} components overlap; use union=true, group(a, b, ...) or separate instances)",
                         inv.components
                     ),
                 });
@@ -580,7 +584,12 @@ impl Scene {
                 });
             }
             cached_overlap = Some(overlap);
-            match crate::boolean::check_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET) {
+            let self_ix = if mesh.assembly {
+                crate::boolean::check_shell_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
+            } else {
+                crate::boolean::check_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
+            };
+            match self_ix {
                 OverlapCheck::Clear => {
                     cached_self_ix = Some(OverlapCheck::Clear);
                 }
@@ -937,6 +946,9 @@ impl Scene {
                 warnings.push(format!("part '{name}' has {} micro-sliver faces", inv.degenerate_faces));
             }
             lines.push(inv.summary_line(name));
+            if entry.mesh.assembly {
+                lines.push(format!("  group: {} shells, not boolean-merged", inv.components));
+            }
             invs.insert(name.clone(), inv.clone());
         }
 

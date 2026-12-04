@@ -450,7 +450,7 @@ const CALL_NAMES: &[&str] = &[
 /// Built-in helpers added after macros were common: a user `def` with the same name still wins,
 /// so existing scripts keep working.
 const SOFT_CALL_NAMES: &[&str] =
-    &["min", "max", "clamp", "floor", "ceil", "round", "mod", "pow", "lerp", "len"];
+    &["min", "max", "clamp", "floor", "ceil", "round", "mod", "pow", "lerp", "len", "group"];
 
 const PIPE_OP_NAMES: &[&str] = &[
     "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
@@ -489,7 +489,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "pow" => &["x", "y"],
         "clamp" => &["x", "lo", "hi"],
         "lerp" => &["a", "b", "t"],
-        "min" | "max" => &[],
+        "min" | "max" | "group" => &[],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
@@ -1589,6 +1589,32 @@ impl<'a> Parser<'a> {
                 let name = pos.first().or_else(|| kw.get("unit")).or_else(|| kw.get("name")).ok_or(format!("{ctx}: missing unit name (m, cm, mm, um, in, ft)"))?.as_str(&ctx)?;
                 self.scene.unit = forma_core::Unit::parse(name).map_err(|e| format!("{ctx}: {e}"))?;
                 return Ok(Val::Bool(true));
+            }
+            "group" => {
+                // Intentional assembly: shells are appended as they are, never boolean-merged.
+                fn collect(v: &Val, out: &mut Vec<PolyMesh>, ctx: &str) -> Result<(), String> {
+                    match v {
+                        Val::Mesh(m) => out.push(m.clone()),
+                        Val::List(items) => {
+                            for it in items {
+                                collect(it, out, ctx)?;
+                            }
+                        }
+                        _ => return Err(format!("{ctx}: expected meshes or lists of meshes")),
+                    }
+                    Ok(())
+                }
+                let mut members = Vec::new();
+                for v in &pos {
+                    collect(v, &mut members, &ctx)?;
+                }
+                let mut members = members.into_iter();
+                let mut out = members.next().ok_or(format!("{ctx}: needs at least one mesh"))?;
+                for m in members {
+                    out.append_mesh(&m);
+                }
+                out.assembly = true;
+                return Ok(Val::Mesh(out));
             }
             "undo" => {
                 self.scene.undo().map_err(|e| format!("{ctx}: {e}"))?;

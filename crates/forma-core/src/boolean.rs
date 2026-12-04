@@ -2000,6 +2000,9 @@ const BOOL_FEATURE_RATIO: f64 = 32.0;
 /// Upper bound on normalized coordinates (keeps absolute tolerances far above f64 round-off).
 const BOOL_MAX_NORM_EXTENT: f64 = 1.0e6;
 
+const ASSEMBLY_OPERAND_ERR: &str =
+    "boolean operand is a group() assembly (its shells are not merged); boolean the members first, then group";
+
 pub fn boolean_op(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -2007,6 +2010,9 @@ pub fn boolean_op(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    if a.assembly || b.assembly {
+        return Err(ASSEMBLY_OPERAND_ERR.into());
+    }
     let res = boolean_op_unchecked(a, b, op, b_name, op_id)?;
     if let Some(msg) = silent_noop_reason(a, b, op, &res) {
         return Err(msg);
@@ -2329,6 +2335,9 @@ pub fn boolean_batch(
 ) -> Result<PolyMesh, String> {
     if tools.is_empty() {
         return Ok(a.clone());
+    }
+    if a.assembly || tools.iter().any(|t| t.assembly) {
+        return Err(ASSEMBLY_OPERAND_ERR.into());
     }
     if tools.len() == 1 {
         return boolean_op(a, &tools[0], op, b_name, op_id);
@@ -2961,29 +2970,64 @@ pub const SELF_INTERSECTION_BUDGET: u64 = 40_000_000;
 /// `has_self_intersections` with a work budget (candidate triangle pairs visited). Returns
 /// `Unverified` when the budget runs out before the mesh could be cleared.
 pub fn check_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCheck {
+    check_self_intersections_in(mesh, budget, None)
+}
+
+/// `check_self_intersections` for a `group()` assembly: only faces of the same shell are tested
+/// against each other, so shells that overlap on purpose do not count.
+pub fn check_shell_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCheck {
+    let shells = vertex_shell_ids(mesh);
+    check_self_intersections_in(mesh, budget, Some(&shells))
+}
+
+/// Shell id of every vertex: vertices joined through faces share an id (union-find).
+fn vertex_shell_ids(mesh: &PolyMesh) -> Vec<u32> {
+    fn find(parent: &mut [u32], mut x: u32) -> u32 {
+        while parent[x as usize] != x {
+            let gp = parent[parent[x as usize] as usize];
+            parent[x as usize] = gp;
+            x = gp;
+        }
+        x
+    }
+    let mut parent: Vec<u32> = (0..mesh.verts.len() as u32).collect();
+    for f in &mesh.faces {
+        let Some(&v0) = f.verts.first() else { continue };
+        let r0 = find(&mut parent, v0 as u32);
+        for &v in f.verts.iter().skip(1) {
+            let r = find(&mut parent, v as u32);
+            if r != r0 {
+                parent[r as usize] = r0;
+            }
+        }
+    }
+    (0..mesh.verts.len() as u32).map(|v| find(&mut parent, v)).collect()
+}
+
+fn check_self_intersections_in(mesh: &PolyMesh, budget: u64, shells: Option<&[u32]>) -> OverlapCheck {
     // World axes first; thin diagonal geometry that defeats axis-aligned boxes gets fast
     // probes in the dominant edge frame and deterministic fallback frames before spending the
     // full budget.
     let probe = budget.min(OVERLAP_WORLD_BUDGET);
-    let first = self_intersection_pass(mesh, None, probe);
+    let first = self_intersection_pass(mesh, None, probe, shells);
     if first != OverlapCheck::Unverified || budget <= OVERLAP_WORLD_BUDGET {
         return first;
     }
     let dom = dominant_edge_frame(mesh);
-    let second = self_intersection_pass(mesh, Some(dom), probe);
+    let second = self_intersection_pass(mesh, Some(dom), probe, shells);
     if second != OverlapCheck::Unverified {
         return second;
     }
     for fb in fallback_overlap_frames() {
-        let r = self_intersection_pass(mesh, Some(fb), probe);
+        let r = self_intersection_pass(mesh, Some(fb), probe, shells);
         if r != OverlapCheck::Unverified {
             return r;
         }
     }
-    self_intersection_pass(mesh, Some(dom), budget)
+    self_intersection_pass(mesh, Some(dom), budget, shells)
 }
 
-fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64) -> OverlapCheck {
+fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64, shells: Option<&[u32]>) -> OverlapCheck {
     let mut work: u64 = 0;
     if mesh.faces.len() < 2 {
         return OverlapCheck::Clear;
@@ -3047,6 +3091,12 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
                 continue;
             }
             let vj = tri_v[j];
+            // In an assembly, different shells may overlap on purpose
+            if let Some(sh) = shells {
+                if sh[vi[0]] != sh[vj[0]] {
+                    continue;
+                }
+            }
             // Skip topologically adjacent triangles sharing any vertex
             if vi[0] == vj[0] || vi[0] == vj[1] || vi[0] == vj[2]
                 || vi[1] == vj[0] || vi[1] == vj[1] || vi[1] == vj[2]

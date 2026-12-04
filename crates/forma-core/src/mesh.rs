@@ -169,6 +169,10 @@ pub struct PolyMesh {
     /// Per-part export pivot; `None` falls back to the scene's export default.
     #[serde(default)]
     pub pivot: Option<Pivot>,
+    /// Intentional multi-shell assembly built with `group()`: the shells may touch or overlap and
+    /// are never boolean-merged. Each shell must still be a closed solid on its own.
+    #[serde(default)]
+    pub assembly: bool,
     next_lineage: LineageId,
 }
 
@@ -187,6 +191,7 @@ impl PolyMesh {
             smooth_angle_deg: None,
             weighted_normals: false,
             pivot: None,
+            assembly: false,
             next_lineage: 1,
         }
     }

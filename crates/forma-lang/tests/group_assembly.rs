@@ -1,0 +1,144 @@
+//! `group()`: an intentional multi-shell assembly that strict mode accepts without a boolean.
+use forma_core::Scene;
+use forma_lang::{eval_script, Dialect};
+
+fn strict() -> Scene {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    s
+}
+
+fn run_strict(src: &str) -> (Scene, forma_core::Observation) {
+    let mut s = strict();
+    match eval_script(&mut s, Dialect::Pipe, src) {
+        Ok(obs) => (s, obs),
+        Err(e) => panic!("script failed: {e}\n{src}"),
+    }
+}
+
+fn err_strict(src: &str) -> String {
+    let mut s = strict();
+    eval_script(&mut s, Dialect::Pipe, src).expect_err("script should fail")
+}
+
+const TWO_OVERLAPPING: &str = "_a = box(1, 1, 1)\n_b = box(1, 1, 1) | move(0.5, 0.25, 0.25)\n";
+
+#[test]
+fn group_of_overlapping_solids_passes_strict_without_merging() {
+    let (s, obs) = run_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b)\n"));
+    let g = s.get_part("g").unwrap();
+    assert!(g.assembly);
+    // No boolean: both boxes keep all 6 faces and 8 vertices.
+    assert_eq!(g.faces.len(), 12);
+    assert_eq!(g.verts.len(), 16);
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+    assert!(obs.text.contains("group: 2 shells, not boolean-merged"), "{}", obs.text);
+    assert!(obs.text.starts_with("OK"), "{}", obs.text);
+}
+
+#[test]
+fn the_same_shells_without_group_are_still_rejected() {
+    use forma_core::primitives::make_box;
+
+    // Two overlapping boxes appended without the group flag: strict mode still refuses them,
+    // and the message points at group().
+    let mut p = make_box(1.0, 1.0, 1.0, 1);
+    let mut other = make_box(1.0, 1.0, 1.0, 2);
+    other.translate(forma_core::math::Vec3::new(0.5, 0.25, 0.25));
+    p.append_mesh(&other);
+    let e = strict().set_part("p", p).expect_err("unmarked overlapping shells must fail").to_string();
+    assert!(e.contains("invariant violation on 'p'"), "{e}");
+    assert!(e.contains("group(a, b, ...)"), "{e}");
+}
+
+#[test]
+fn group_accepts_lists_and_comprehensions() {
+    let (s, _) = run_strict(
+        "_ring = [torus(1, 0.2) | move(0, 0, 0.15 * i) for i in range(4)]\n\
+         coil = group(_ring)\n\
+         both = group(box(1, 1, 1), [sphere(0.6), sphere(0.6) | move(0.3, 0, 0)])\n",
+    );
+    assert_eq!(s.observe(0.0, None).parts["coil"].components, 4);
+    assert_eq!(s.observe(0.0, None).parts["both"].components, 3);
+}
+
+#[test]
+fn transforms_and_materials_keep_the_group() {
+    let (s, obs) = run_strict(&format!(
+        "{TWO_OVERLAPPING}g = group(_a, _b) | move(2, 0, 0) | rot(0, 0, 30) | scale(2) | mat(\"red\", color=(1, 0, 0))\n"
+    ));
+    assert!(s.get_part("g").unwrap().assembly);
+    assert!(obs.warnings.is_empty(), "{:?}", obs.warnings);
+}
+
+#[test]
+fn members_keep_their_own_materials() {
+    let (s, _) = run_strict(
+        "_a = box(1, 1, 1) | mat(\"red\", color=(1, 0, 0))\n\
+         _b = box(1, 1, 1) | move(0.5, 0, 0) | mat(\"blue\", color=(0, 0, 1))\n\
+         g = group(_a, _b)\n",
+    );
+    let g = s.get_part("g").unwrap();
+    let names: Vec<&str> = g.materials.iter().map(|m| m.name.as_str()).collect();
+    assert!(names.contains(&"red") && names.contains(&"blue"), "{names:?}");
+    let used: std::collections::BTreeSet<u16> = g.faces.iter().map(|f| f.mat_id).collect();
+    assert_eq!(used.len(), 2);
+}
+
+#[test]
+fn booleans_reject_a_group_operand() {
+    let e = err_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b) | cut(box(0.2, 0.2, 3))\n"));
+    assert!(e.contains("group() assembly"), "{e}");
+    let e = err_strict(&format!("{TWO_OVERLAPPING}_g = group(_a, _b)\nh = box(3, 3, 0.2) | add(_g)\n"));
+    assert!(e.contains("group() assembly"), "{e}");
+}
+
+#[test]
+fn a_shell_that_cuts_through_itself_is_still_rejected_inside_a_group() {
+    use forma_core::primitives::{make_box, make_sphere};
+
+    // Pull the north pole of a sphere down through its south pole: still closed, but the
+    // top fan now passes through the lower hemisphere.
+    let mut pierced = make_sphere(1.0, 24, 12, 1);
+    let pole = (0..pierced.verts.len()).max_by(|&a, &b| pierced.verts[a].z.total_cmp(&pierced.verts[b].z)).unwrap();
+    pierced.verts[pole].z = -2.0;
+
+    let mut bad = pierced.clone();
+    bad.append_mesh(&make_box(1.0, 1.0, 1.0, 2));
+    bad.assembly = true;
+    let e = strict().set_part("bad", bad).expect_err("a pierced shell must fail").to_string();
+    assert!(e.contains("self-intersecting surface"), "{e}");
+
+    // Control: the same assembly with an intact sphere is accepted.
+    let mut good = make_sphere(1.0, 24, 12, 1);
+    good.append_mesh(&make_box(1.0, 1.0, 1.0, 2));
+    good.assembly = true;
+    strict().set_part("good", good).expect("overlapping intact shells are a valid group");
+}
+
+#[test]
+fn group_argument_errors_are_clear() {
+    assert!(err_strict("g = group()\n").contains("needs at least one mesh"));
+    assert!(err_strict("g = group(1, 2)\n").contains("expected meshes or lists of meshes"));
+    assert!(err_strict("g = group(box(1, 1, 1), n=2)\n").contains("group()"));
+}
+
+#[test]
+fn a_user_def_named_group_still_wins() {
+    let (s, _) = run_strict("def group(a, b) = a | add(b)\ng = group(box(1, 1, 1), box(1, 1, 1) | move(0.5, 0, 0))\n");
+    let g = s.get_part("g").unwrap();
+    assert!(!g.assembly);
+    assert_eq!(s.observe(0.0, None).parts["g"].components, 1);
+}
+
+#[test]
+fn a_group_exports_to_glb() {
+    let (s, _) = run_strict(&format!("{TWO_OVERLAPPING}g = group(_a, _b)\n"));
+    let dir = std::env::temp_dir().join(format!("forma_group_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("g.glb");
+    s.export(&path, Some("g")).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..4], b"glTF");
+    let _ = std::fs::remove_dir_all(&dir);
+}
