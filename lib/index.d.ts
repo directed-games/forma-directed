@@ -21,7 +21,39 @@ export type WasmSource =
 export type FormaDialect = "pipe" | "forma-pipe" | "a" | "default" | "compact" | "dsl" | "forma-dsl" | "b";
 export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
 export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
-export type FormaRenderView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
+export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
+export type FormaRenderView = FormaView;
+
+export interface FormaSyncStatus {
+  rev: number;
+  stale_render: boolean;
+  stale_export: boolean;
+  parts: number;
+  last_part: string | null;
+  text: string;
+}
+
+export interface FormaLintFinding {
+  severity: "warn" | "info";
+  code: string;
+  part: string;
+  message: string;
+}
+
+export interface FormaPartContact {
+  a: string;
+  b: string;
+  kind: "Intersecting" | "FlushContact" | "NearGap" | "Disjoint";
+  min_distance: number;
+}
+
+export interface FormaLintReport {
+  clean: boolean;
+  findings: FormaLintFinding[];
+  contacts: FormaPartContact[];
+  text: string;
+  critique: string | null;
+}
 
 export interface FormaInvariants {
   verts: number;
@@ -44,6 +76,55 @@ export interface FormaInvariants {
   bbox_max: [number, number, number];
   size: [number, number, number];
   tags: Record<string, number>;
+}
+
+export interface FormaPlanarRegion {
+  orientation: string;
+  normal: [number, number, number];
+  offset: number;
+  area: number;
+  centroid: [number, number, number];
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  span: [number, number, number];
+  face_count: number;
+}
+
+export interface FormaCylindricalFeature {
+  kind: "bore" | "boss" | string;
+  axis_label: string;
+  axis: [number, number, number];
+  center: [number, number, number];
+  radius: number;
+  diameter: number;
+  height: number;
+  arc_deg: number;
+  face_count: number;
+}
+
+export interface FormaWallThickness {
+  min: number;
+  median: number;
+  samples: number;
+}
+
+export interface FormaMeshFeatures {
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  size: [number, number, number];
+  center: [number, number, number];
+  surface_area: number;
+  symmetry: [boolean, boolean, boolean];
+  wall_thickness: FormaWallThickness | null;
+  planes: FormaPlanarRegion[];
+  cylinders: FormaCylindricalFeature[];
+}
+
+export interface FormaFeaturesResult {
+  part: string;
+  unit: FormaUnit | string;
+  text: string;
+  features: FormaMeshFeatures;
 }
 
 export interface FormaObservation {
@@ -104,22 +185,34 @@ export interface TopicOptions {
 export class FormaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit: FormaUnit | string): string;
+  /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
+  insertAsset(name: string, bytes: Uint8Array): string;
   /** Evaluate a modeling script transactionally and return invariants + diff. */
   eval(code: string, opts?: SessionEvalOptions): FormaObservation;
   /** Inspect current scene invariants without mutating state. */
   inspect(): FormaObservation;
+  /** Inspect a single named part's invariants, tags, and sync status. */
+  inspectPart(part: string): string;
+  /** Return revision & render/export staleness status. */
+  syncStatus(): FormaSyncStatus;
+  /** Run deterministic Layer A geometric craftsmanship lint & assembly contact graph. */
+  lint(opts?: { includeRawBox?: boolean }): FormaLintReport;
   /** Copy-on-write snapshot control: `checkpoint`, `rollback`, `undo`, or `reset`. */
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
   /** Export a part to `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png` bytes. */
   exportBytes(format: FormaExportFormat, opts?: { part?: string; size?: number; view?: FormaRenderView | string }): Uint8Array;
-  /** Export all named parts as a multi-node binary glTF 2.0 (`.glb`) scene graph. */
-  exportSceneBytes(): Uint8Array;
+  /** Export all named scene parts as bytes (`.glb` default; also `.obj`, `.3mf`, `.stl`, `.step`, `.svg`, `.png`). */
+  exportSceneBytes(format?: FormaExportFormat): Uint8Array;
   /** Render a studio PNG preview (`quad|front|back|right|left|top|iso`) of all named scene parts combined. */
-  exportScenePngBytes(size?: number, view?: FormaRenderView | string): Uint8Array;
+  exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;
+  /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
+  exportViewPngBytes(opts?: { part?: string; size?: number; view?: FormaView | string; scene?: boolean }): Uint8Array;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;
   /** Compute topological & spatial invariants for the current or named part. */
   invariants(part?: string): FormaInvariants;
+  /** Compile (lazily cached) geometric features (planes, bores/bosses, symmetry, wall thickness). */
+  features(part?: string): FormaFeaturesResult;
   /** Release this session's memory from the WASM heap. */
   free(): void;
 }

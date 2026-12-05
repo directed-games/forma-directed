@@ -2,7 +2,9 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
-use crate::export::{export_mesh_with_options, ExportSettings, GlbNode, GlbOptions};
+use crate::export_opts::{export_mesh_with_options, ExportSettings, GlbOptions};
+use crate::features::{extract_features, MeshFeatures};
+use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -38,6 +40,7 @@ struct CachedPart {
     inv: MeshInvariants,
     overlap: OnceLock<OverlapCheck>,
     self_ix: OnceLock<OverlapCheck>,
+    features: OnceLock<MeshFeatures>,
 }
 
 impl CachedPart {
@@ -60,7 +63,12 @@ impl CachedPart {
             inv,
             overlap: overlap_cell,
             self_ix: self_ix_cell,
+            features: OnceLock::new(),
         }
+    }
+
+    fn features(&self) -> &MeshFeatures {
+        self.features.get_or_init(|| extract_features(&self.mesh))
     }
 
     fn overlap_check(&self) -> OverlapCheck {
@@ -87,9 +95,20 @@ impl CachedPart {
     }
 }
 
+/// Lightweight scene-graph instance sharing an immutable `Arc<PolyMesh>` prototype with a TRS transform.
+#[derive(Debug, Clone)]
+pub struct SceneInstance {
+    pub name: String,
+    pub mesh: Arc<PolyMesh>,
+    pub trs: Trs,
+    pub group: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct SceneSnapshot {
     parts: BTreeMap<String, Arc<CachedPart>>,
+    part_groups: BTreeMap<String, String>,
+    instances: BTreeMap<String, Vec<SceneInstance>>,
     scalars: BTreeMap<String, f64>,
     last_modified: Option<String>,
     op_counter: u32,
@@ -102,6 +121,7 @@ struct SceneSnapshot {
 #[derive(Debug, Clone)]
 pub struct SceneTransaction {
     pre_snapshot: SceneSnapshot,
+    pre_revision: u64,
     snapshots: BTreeMap<String, SceneSnapshot>,
     undo_stack: Vec<SceneSnapshot>,
 }
@@ -119,17 +139,23 @@ pub struct Observation {
 #[derive(Debug, Clone)]
 pub struct Scene {
     parts: BTreeMap<String, Arc<CachedPart>>,
+    part_groups: BTreeMap<String, String>,
+    instances: BTreeMap<String, Vec<SceneInstance>>,
     scalars: BTreeMap<String, f64>,
     last_modified: Option<String>,
     snapshots: BTreeMap<String, SceneSnapshot>,
     undo_stack: Vec<SceneSnapshot>,
     op_counter: u32,
+    revision: u64,
+    last_rendered_rev: Option<u64>,
+    last_exported_rev: Option<u64>,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
     /// glTF export defaults (pivot, auto-smooth), set by `pivot(...)` / `smooth(...)` statements or CLI flags.
     pub export_settings: ExportSettings,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
+    pub fs_import_root: Option<std::path::PathBuf>,
     pub max_faces_per_part: usize,
     pub max_statements: usize,
     pub assets: BTreeMap<String, Vec<u8>>,
@@ -147,21 +173,83 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             parts: BTreeMap::new(),
+            part_groups: BTreeMap::new(),
+            instances: BTreeMap::new(),
             scalars: BTreeMap::new(),
             last_modified: None,
             snapshots: BTreeMap::new(),
             undo_stack: Vec::new(),
             op_counter: 0,
+            revision: 0,
+            last_rendered_rev: None,
+            last_exported_rev: None,
             unit: Unit::default(),
             export_settings: ExportSettings::default(),
             strict_manifold: false,
             allow_fs_import: true,
+            fs_import_root: None,
             max_faces_per_part: 200_000,
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
             eval_warnings: Vec::new(),
         }
+    }
+
+    /// Monotonic revision counter bumped whenever scene geometry, units, or rollback/undo state mutates.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Record that the current scene revision has been visually rendered (e.g. PNG preview).
+    pub fn mark_rendered(&mut self) {
+        self.last_rendered_rev = Some(self.revision);
+    }
+
+    /// Record that the current scene revision has been exported (e.g. GLB/STEP/3MF/STL/OBJ/SVG/BLEND).
+    pub fn mark_exported(&mut self) {
+        self.last_exported_rev = Some(self.revision);
+    }
+
+    /// Revision number of the most recent recorded render, if any.
+    pub fn last_rendered_revision(&self) -> Option<u64> {
+        self.last_rendered_rev
+    }
+
+    /// Revision number of the most recent recorded export, if any.
+    pub fn last_exported_revision(&self) -> Option<u64> {
+        self.last_exported_rev
+    }
+
+    /// True if a render was previously recorded and the scene has mutated since then.
+    pub fn is_stale_since_render(&self) -> bool {
+        self.last_rendered_rev.is_some_and(|r| r < self.revision)
+    }
+
+    /// True if an export was previously recorded and the scene has mutated since then.
+    pub fn is_stale_since_export(&self) -> bool {
+        self.last_exported_rev.is_some_and(|r| r < self.revision)
+    }
+
+    /// Compact verification/export freshness summary for agents and supervising Watchers.
+    /// When `only_if_stale` is true, returns `None` unless the scene mutated after a prior render or export.
+    pub fn sync_status(&self, only_if_stale: bool) -> Option<String> {
+        let stale_r = self.is_stale_since_render();
+        let stale_e = self.is_stale_since_export();
+        if only_if_stale && !stale_r && !stale_e {
+            return None;
+        }
+        let fmt_slot = |label: &str, rev: Option<u64>| match rev {
+            None => format!("{label}=none"),
+            Some(r) if r == self.revision => format!("{label}=r{r}(ok)"),
+            Some(r) => format!("{label}=r{r}(stale)"),
+        };
+        Some(format!(
+            "sync: rev=r{} {} {}",
+            self.revision,
+            fmt_slot("render", self.last_rendered_rev),
+            fmt_slot("export", self.last_exported_rev),
+        ))
     }
 
     /// Persist a scalar variable on the scene (participates in transactional checkpoints, rollbacks, and undo).
@@ -198,19 +286,45 @@ impl Scene {
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,
     /// with an optional explicit `yup` override for `.glb` imports.
     pub fn load_asset_mesh_with_opts(&self, path_or_key: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
-        if let Some(bytes) = self.assets.get(path_or_key) {
-            let ext = Path::new(path_or_key)
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("glb");
-            return crate::import::import_mesh_bytes_with_opts(bytes, ext, yup);
-        }
-        if !self.allow_fs_import {
+        let ext = Path::new(path_or_key).extension().and_then(|s| s.to_str());
+        let mut mesh = if let Some(bytes) = self.assets.get(path_or_key) {
+            crate::import::import_mesh_bytes_with_opts(bytes, ext.unwrap_or("glb"), yup)?
+        } else if !self.allow_fs_import {
             return Err(format!(
                 "filesystem import disabled in sandboxed mode; upload '{path_or_key}' in request assets"
             ));
+        } else {
+            let target_path = Path::new(path_or_key);
+            if let Some(ref root) = self.fs_import_root {
+                let canon_root = std::fs::canonicalize(root).map_err(|e| {
+                    format!(
+                        "invalid filesystem import root '{}': {e}",
+                        root.display()
+                    )
+                })?;
+                let canon_file = std::fs::canonicalize(target_path)
+                    .map_err(|e| format!("cannot resolve import path '{path_or_key}': {e}"))?;
+                if !canon_file.starts_with(&canon_root) {
+                    return Err(format!(
+                        "filesystem import path '{path_or_key}' escapes allowed directory '{}'",
+                        root.display()
+                    ));
+                }
+                crate::import::import_mesh_with_opts(&canon_file, yup)?
+            } else {
+                crate::import::import_mesh_with_opts(target_path, yup)?
+            }
+        };
+        // glTF positions are always metres (and `.glb` export scales to
+        // metres), so convert them back to the scene unit. `.obj`/`.stl`
+        // carry no unit and are read as model units, matching their export.
+        let is_glb = ext.map_or(self.assets.contains_key(path_or_key), |e| e.eq_ignore_ascii_case("glb"));
+        let k = self.unit.meters_per_unit();
+        if is_glb && k != 1.0 {
+            let s = 1.0 / k;
+            mesh.scale(Vec3::new(s, s, s));
         }
-        crate::import::import_mesh_with_opts(Path::new(path_or_key), yup)
+        Ok(mesh)
     }
 
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk.
@@ -245,6 +359,21 @@ impl Scene {
         Ok(crate::spatial::section_z(m, z))
     }
 
+    /// Return lazily compiled, cached geometric features for a named part (or the latest part if `None`).
+    pub fn features(&self, part: Option<&str>) -> Result<(&str, &MeshFeatures), SceneError> {
+        let target = match part {
+            Some(name) if !name.is_empty() => name,
+            _ => self
+                .last_part_name()
+                .ok_or(SceneError::EmptyScene)?,
+        };
+        let (key, entry) = self
+            .parts
+            .get_key_value(target)
+            .ok_or_else(|| SceneError::UnknownPart(target.to_string(), self.part_list_str()))?;
+        Ok((key.as_str(), entry.features()))
+    }
+
     pub fn render_preview(&self, path: &Path, part_opt: Option<&str>, size: usize) -> Result<(), SceneError> {
         let mesh = self.merged_mesh(part_opt)?;
         crate::render::render_quad_png(&mesh, path, size).map_err(SceneError::OpFailed)
@@ -273,13 +402,24 @@ impl Scene {
         crate::render::render_view_png(&mesh, path, size, view).map_err(SceneError::OpFailed)
     }
 
+    /// Render a named view (`quad|front|back|right|left|top|iso`) of a single part (or last modified part) to PNG bytes.
+    pub fn render_preview_view_bytes(
+        &self,
+        part_opt: Option<&str>,
+        size: usize,
+        view: &str,
+    ) -> Result<Vec<u8>, SceneError> {
+        let mesh = self.merged_mesh(part_opt)?;
+        crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
+    }
+
     /// Render a 2x2 studio quad preview PNG of ALL named parts in the scene directly to in-memory bytes.
     pub fn render_preview_scene_bytes(&self, size: usize) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_scene_mesh()?;
         crate::render::render_quad_png_bytes(&mesh, size).map_err(SceneError::OpFailed)
     }
 
-    /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene directly to PNG bytes.
+    /// Render a named view (`quad|front|back|right|left|top|iso`) of ALL named parts in the scene to PNG bytes.
     pub fn render_preview_scene_view_bytes(&self, size: usize, view: &str) -> Result<Vec<u8>, SceneError> {
         let mesh = self.merged_scene_mesh()?;
         crate::render::render_view_png_bytes(&mesh, size, view).map_err(SceneError::OpFailed)
@@ -350,7 +490,7 @@ impl Scene {
     /// Export `mesh` (typically from [`Scene::merged_mesh`]) to in-memory bytes by extension,
     /// using this scene's model unit.
     pub fn export_mesh_bytes(&self, mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
-        crate::export::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))
+        crate::export_opts::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))
     }
 
     /// Per-node glTF `extras`: the part's validity and size (in model units) and its export pivot, so a
@@ -373,22 +513,126 @@ impl Scene {
         GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
     }
 
-    /// Export ALL named scene parts as separate glTF 2.0 nodes (with shared `Arc<PolyMesh>` instancing).
+    /// Export ALL named scene parts and lightweight instances as a hierarchical glTF 2.0 `.glb`
+    /// with automatic O(V) structural/geometric deduplication.
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
-        let nodes: Vec<GlbNode> = self
-            .parts
-            .iter()
-            .map(|(name, entry)| GlbNode {
-                name: name.as_str(),
-                mesh: entry.mesh.as_ref(),
-                translation: [0.0, 0.0, 0.0],
-                extras: Some(self.node_extras(&entry.mesh, &entry.inv)),
-            })
-            .collect();
-        crate::export::write_glb_nodes(&nodes, &self.glb_options(yup)).map_err(SceneError::OpFailed)
+        let opts = GlbSceneOptions { yup, ..Default::default() };
+        self.export_scene_glb_bytes_with_options(opts)
     }
 
-    /// Export all named scene parts as a multi-node `.glb` or `.blend` scene file.
+    /// Export ALL named scene parts and lightweight instances with explicit `GlbSceneOptions`
+    /// (including opt-in `EXT_mesh_gpu_instancing` via the quantized `int4` packaging policy).
+    pub fn export_scene_glb_bytes_with_options(&self, opts: GlbSceneOptions) -> Result<Vec<u8>, SceneError> {
+        // Each part is written relative to its pivot (its own, else the scene default) and its node
+        // is moved there, so world placement is unchanged. Instances keep their prototype's origin.
+        let prepared: Vec<(Arc<PolyMesh>, crate::math::Vec3)> = self
+            .parts
+            .values()
+            .map(|entry| crate::export_opts::prepare_part(&entry.mesh, &self.export_settings))
+            .collect();
+        let mut nodes: Vec<SceneExportNode<'_>> = Vec::with_capacity(
+            self.parts.len() + self.instances.values().map(Vec::len).sum::<usize>(),
+        );
+        for (name, (mesh, pivot)) in self.parts.keys().zip(&prepared) {
+            nodes.push(SceneExportNode {
+                name: name.as_str(),
+                group: self.part_groups.get(name).map(String::as_str),
+                mesh,
+                trs: Trs::from_translation(*pivot),
+            });
+        }
+        for inst_list in self.instances.values() {
+            for inst in inst_list {
+                nodes.push(SceneExportNode {
+                    name: inst.name.as_str(),
+                    group: inst.group.as_deref(),
+                    mesh: &inst.mesh,
+                    trs: inst.trs,
+                });
+            }
+        }
+        // Deduplication re-derives each node's transform from a shared prototype, which would move
+        // the node origin off the pivot that was asked for, so a scene that uses pivots keeps one
+        // mesh per part. Explicit `inst(...)` instances still share their prototype.
+        let mut opts = opts;
+        if self.export_settings.pivot != crate::mesh::Pivot::Origin || self.parts.values().any(|e| e.mesh.pivot.is_some()) {
+            opts.deduplicate = false;
+        }
+        let glb = crate::export::write_scene_glb_bytes_with_options(&nodes, self.unit, opts)
+            .map_err(SceneError::OpFailed)?;
+        let extras: Vec<(&str, serde_json::Value)> = self
+            .parts
+            .iter()
+            .map(|(name, entry)| (name.as_str(), self.node_extras(&entry.mesh, &entry.inv)))
+            .collect();
+        crate::export_opts::add_glb_provenance(&glb, self.unit, &extras).map_err(SceneError::OpFailed)
+    }
+
+    /// Collect every named scene part and transformed lightweight instance for multi-object export.
+    fn collect_scene_meshes(&self) -> Result<Vec<(String, std::borrow::Cow<'_, PolyMesh>)>, SceneError> {
+        if self.parts.is_empty() && self.instances.is_empty() {
+            return Err(SceneError::EmptyScene);
+        }
+        let mut out = Vec::with_capacity(self.parts.len() + self.total_instance_count());
+        for (name, entry) in &self.parts {
+            out.push((name.clone(), std::borrow::Cow::Borrowed(entry.mesh.as_ref())));
+        }
+        for inst_list in self.instances.values() {
+            for inst in inst_list {
+                let transformed = inst.trs.transform_mesh(&inst.mesh);
+                out.push((inst.name.clone(), std::borrow::Cow::Owned(transformed)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Export ALL named scene parts and lightweight instances to in-memory bytes by extension
+    /// (`glb`, `obj`, `stl`, `3mf`, `step`, `stp`, `png`, `svg`).
+    pub fn export_scene_bytes(&self, ext: &str) -> Result<Vec<u8>, SceneError> {
+        match ext.trim_start_matches('.').to_lowercase().as_str() {
+            "glb" => self.export_scene_glb_bytes(true),
+            "obj" => {
+                let meshes = self.collect_scene_meshes()?;
+                let refs: Vec<(&str, &PolyMesh)> = meshes
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.as_ref()))
+                    .collect();
+                crate::export::write_scene_obj_bytes(&refs).map_err(SceneError::OpFailed)
+            }
+            "3mf" => {
+                let meshes = self.collect_scene_meshes()?;
+                let refs: Vec<(&str, &PolyMesh)> = meshes
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.as_ref()))
+                    .collect();
+                crate::export::write_scene_3mf_bytes_with_unit(&refs, self.unit)
+                    .map_err(SceneError::OpFailed)
+            }
+            "stl" => {
+                let merged = self.merged_scene_mesh()?;
+                crate::export::write_stl_binary_bytes(&merged).map_err(SceneError::OpFailed)
+            }
+            "step" | "stp" => {
+                let meshes = self.collect_scene_meshes()?;
+                let refs: Vec<(&str, &PolyMesh)> = meshes
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.as_ref()))
+                    .collect();
+                crate::export::write_scene_step_bytes_with_unit(&refs, self.unit)
+                    .map_err(SceneError::OpFailed)
+            }
+            "png" => self.render_preview_scene_bytes(512),
+            "svg" => self
+                .export_blueprint_svg_scene_string()
+                .map(String::into_bytes),
+            other => Err(SceneError::OpFailed(format!(
+                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .blend, .png, .svg)"
+            ))),
+        }
+    }
+
+    /// Export all named scene parts as a multi-part scene file
+    /// (`.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.stp`, `.png`, `.svg`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_scene_path(&self, path: &Path) -> Result<usize, SceneError> {
         let ext = path
@@ -396,20 +640,21 @@ impl Scene {
             .and_then(|s| s.to_str())
             .map(|s| s.to_lowercase())
             .unwrap_or_default();
-        let bytes = self.export_scene_glb_bytes(true)?;
         match ext.as_str() {
-            "glb" => {
-                std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
-                Ok(bytes.len())
-            }
             "blend" => {
+                let bytes = self.export_scene_glb_bytes(true)?;
                 crate::export::write_blend_from_glb_bytes(&bytes, path)
                     .map_err(SceneError::OpFailed)?;
                 let len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
                 Ok(len)
             }
+            "glb" | "obj" | "3mf" | "stl" | "step" | "stp" | "png" | "svg" => {
+                let bytes = self.export_scene_bytes(&ext)?;
+                std::fs::write(path, &bytes).map_err(|e| SceneError::OpFailed(e.to_string()))?;
+                Ok(bytes.len())
+            }
             _ => Err(SceneError::OpFailed(format!(
-                "multi-node scene export requires .glb or .blend (got '.{ext}')"
+                "unsupported scene export extension '.{ext}' (supported: .glb, .blend, .obj, .3mf, .stl, .step, .png, .svg)"
             ))),
         }
     }
@@ -452,6 +697,8 @@ impl Scene {
     fn capture_snapshot(&self) -> SceneSnapshot {
         SceneSnapshot {
             parts: self.parts.clone(),
+            part_groups: self.part_groups.clone(),
+            instances: self.instances.clone(),
             scalars: self.scalars.clone(),
             last_modified: self.last_modified.clone(),
             op_counter: self.op_counter,
@@ -463,12 +710,16 @@ impl Scene {
     pub fn begin_transaction(&self) -> SceneTransaction {
         SceneTransaction {
             pre_snapshot: self.capture_snapshot(),
+            pre_revision: self.revision,
             snapshots: self.snapshots.clone(),
             undo_stack: self.undo_stack.clone(),
         }
     }
 
     pub fn commit_transaction(&mut self, tx: SceneTransaction) {
+        if self.revision > tx.pre_revision || self.unit != tx.pre_snapshot.unit {
+            self.revision = tx.pre_revision + 1;
+        }
         // Push the pre-eval snapshot onto undo_stack unless the script already shrank undo_stack
         // (e.g. standalone `eval("undo()")`), in which case preserve the user's explicit undo.
         if self.undo_stack.len() >= tx.undo_stack.len() {
@@ -481,9 +732,12 @@ impl Scene {
 
     pub fn abort_transaction(&mut self, tx: SceneTransaction) {
         self.parts = tx.pre_snapshot.parts;
+        self.part_groups = tx.pre_snapshot.part_groups;
+        self.instances = tx.pre_snapshot.instances;
         self.scalars = tx.pre_snapshot.scalars;
         self.last_modified = tx.pre_snapshot.last_modified;
         self.op_counter = tx.pre_snapshot.op_counter;
+        self.revision = tx.pre_revision;
         self.unit = tx.pre_snapshot.unit;
         self.export_settings = tx.pre_snapshot.export_settings;
         self.snapshots = tx.snapshots;
@@ -522,9 +776,12 @@ impl Scene {
         })?;
         self.push_undo();
         self.parts = snap.parts;
+        self.part_groups = snap.part_groups;
+        self.instances = snap.instances;
         self.scalars = snap.scalars;
         self.last_modified = snap.last_modified;
         self.op_counter = snap.op_counter;
+        self.revision += 1;
         self.unit = snap.unit;
         self.export_settings = snap.export_settings;
         self.query_notes.clear();
@@ -535,9 +792,12 @@ impl Scene {
     pub fn undo(&mut self) -> Result<(), SceneError> {
         let snap = self.undo_stack.pop().ok_or(SceneError::NothingToUndo)?;
         self.parts = snap.parts;
+        self.part_groups = snap.part_groups;
+        self.instances = snap.instances;
         self.scalars = snap.scalars;
         self.last_modified = snap.last_modified;
         self.op_counter = snap.op_counter;
+        self.revision += 1;
         self.unit = snap.unit;
         self.export_settings = snap.export_settings;
         self.query_notes.clear();
@@ -578,10 +838,13 @@ impl Scene {
                 });
             }
             if !inv.watertight || !inv.consistent_winding || inv.non_manifold_edges > 0 || inv.nan_verts > 0 {
+                let diag = crate::boolean::diagnose_bad_edges(&mesh)
+                    .map(|d| format!("; {d}"))
+                    .unwrap_or_default();
                 return Err(SceneError::InvariantViolation {
                     part: name,
                     reason: format!(
-                        "non-manifold result (WT={}, CW={}, NM={}, B={}, NaN={})",
+                        "non-manifold result (WT={}, CW={}, NM={}, B={}, NaN={}){diag}",
                         inv.watertight,
                         inv.consistent_winding,
                         inv.non_manifold_edges,
@@ -626,21 +889,31 @@ impl Scene {
             }
             cached_overlap = Some(overlap);
             let self_ix = if mesh.assembly {
-                crate::boolean::check_shell_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
+                // A group() assembly: shells may overlap on purpose, so each is checked on its own.
+                (crate::boolean::check_shell_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET), None)
             } else {
-                crate::boolean::check_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
+                crate::boolean::check_self_intersections_with_witness(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET)
             };
             match self_ix {
-                OverlapCheck::Clear => {
+                (OverlapCheck::Clear, _) => {
                     cached_self_ix = Some(OverlapCheck::Clear);
                 }
-                OverlapCheck::Overlap => {
+                (OverlapCheck::Overlap, witness) => {
+                    let loc = witness
+                        .filter(|p| p.is_finite())
+                        .map(|p| {
+                            format!(
+                                " near ({:.3}, {:.3}, {:.3}); reduce bevel/shell/solidify thickness or widen overlap/clearance",
+                                p.x, p.y, p.z
+                            )
+                        })
+                        .unwrap_or_default();
                     return Err(SceneError::InvariantViolation {
                         part: name,
-                        reason: "self-intersecting surface (faces of one shell pass through each other)".into(),
+                        reason: format!("self-intersecting surface (faces of one shell pass through each other){loc}"),
                     });
                 }
-                OverlapCheck::Unverified => {
+                (OverlapCheck::Unverified, _) => {
                     return Err(SceneError::InvariantViolation {
                         part: name,
                         reason: "self-intersection check exceeded its work budget (mesh too dense to verify; simplify or run without --strict)".into(),
@@ -657,6 +930,7 @@ impl Scene {
             cached_self_ix,
         ));
         self.parts.insert(name, entry);
+        self.revision += 1;
         Ok(inv)
     }
 
@@ -665,14 +939,151 @@ impl Scene {
     }
 
     pub fn remove_part(&mut self, name: &str) -> Result<(), SceneError> {
-        self.parts
-            .remove(name)
-            .map(|_| {
-                if self.last_modified.as_deref() == Some(name) {
-                    self.last_modified = self.parts.keys().next_back().cloned();
-                }
+        let removed_part = self.parts.remove(name).is_some();
+        let removed_inst = self.instances.remove(name).is_some();
+        self.part_groups.remove(name);
+        if removed_part || removed_inst {
+            if self.last_modified.as_deref() == Some(name) {
+                self.last_modified = self.parts.keys().next_back().cloned();
+            }
+            self.revision += 1;
+            Ok(())
+        } else {
+            Err(SceneError::UnknownPart(name.to_string(), self.part_list_str()))
+        }
+    }
+
+    /// Assign a hierarchical slash-separated group path (e.g. `"pavilion/drum"`) to an existing part
+    /// or instance set. Used by glTF scene export to build clean parent/child node hierarchies.
+    pub fn set_part_group(&mut self, name: &str, group: impl AsRef<str>) -> Result<(), SceneError> {
+        let clean: String = group
+            .as_ref()
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut found = false;
+        if self.parts.contains_key(name) {
+            if clean.is_empty() {
+                self.part_groups.remove(name);
+            } else {
+                self.part_groups.insert(name.to_string(), clean.clone());
+            }
+            found = true;
+        }
+        if let Some(list) = self.instances.get_mut(name) {
+            let grp_opt = if clean.is_empty() { None } else { Some(clean) };
+            for inst in list.iter_mut() {
+                inst.group = grp_opt.clone();
+            }
+            found = true;
+        }
+        if !found {
+            return Err(SceneError::UnknownPart(name.to_string(), self.part_list_str()));
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Look up the hierarchical group path assigned to a named part, if any.
+    pub fn part_group(&self, name: &str) -> Option<&str> {
+        self.part_groups.get(name).map(String::as_str)
+    }
+
+    /// Register a lightweight instanced set sharing ONE `Arc<PolyMesh>` prototype across `transforms`.
+    /// Under `strict_manifold`, validates the prototype ONCE (O(1) per instance!).
+    pub fn add_instances(
+        &mut self,
+        name: impl Into<String>,
+        mut proto: PolyMesh,
+        transforms: Vec<Trs>,
+        group: Option<String>,
+    ) -> Result<usize, SceneError> {
+        let name = name.into();
+        if transforms.is_empty() {
+            return Err(SceneError::OpFailed(format!("inst '{name}' requires at least 1 transform")));
+        }
+        if self.max_faces_per_part > 0 && proto.faces.len() > self.max_faces_per_part {
+            return Err(SceneError::OpFailed(format!(
+                "instance prototype '{name}' has {} faces, exceeding safety budget ({})",
+                proto.faces.len(),
+                self.max_faces_per_part
+            )));
+        }
+        let mut inv = MeshInvariants::compute(&proto);
+        if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
+            proto.flip_winding();
+            inv = MeshInvariants::compute(&proto);
+        }
+        if self.strict_manifold {
+            if proto.faces.is_empty() {
+                return Err(SceneError::InvariantViolation {
+                    part: name,
+                    reason: "empty instance prototype".into(),
+                });
+            }
+            if !inv.watertight || !inv.consistent_winding || inv.non_manifold_edges > 0 || inv.nan_verts > 0 {
+                return Err(SceneError::InvariantViolation {
+                    part: name,
+                    reason: format!(
+                        "non-manifold instance prototype (WT={}, CW={}, NM={}, B={}, NaN={})",
+                        inv.watertight,
+                        inv.consistent_winding,
+                        inv.non_manifold_edges,
+                        inv.boundary_edges,
+                        inv.nan_verts
+                    ),
+                });
+            }
+            if inv.has_negligible_volume() {
+                return Err(SceneError::InvariantViolation {
+                    part: name,
+                    reason: format!("zero or negligible volume instance prototype (vol={:.3e})", inv.signed_volume),
+                });
+            }
+            if let OverlapCheck::Overlap =
+                crate::boolean::check_self_intersections(&proto, crate::boolean::SELF_INTERSECTION_BUDGET)
+            {
+                return Err(SceneError::InvariantViolation {
+                    part: name,
+                    reason: "self-intersecting instance prototype".into(),
+                });
+            }
+        }
+        let clean_group = group.and_then(|g| {
+            let s: String = g
+                .split('/')
+                .map(str::trim)
+                .filter(|seg| !seg.is_empty())
+                .collect::<Vec<_>>()
+                .join("/");
+            if s.is_empty() { None } else { Some(s) }
+        });
+        let arc_proto = Arc::new(proto);
+        let count = transforms.len();
+        let entries: Vec<SceneInstance> = transforms
+            .into_iter()
+            .enumerate()
+            .map(|(i, trs)| SceneInstance {
+                name: if count == 1 {
+                    name.clone()
+                } else {
+                    format!("{name}_{i}")
+                },
+                mesh: Arc::clone(&arc_proto),
+                trs,
+                group: clean_group.clone(),
             })
-            .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))
+            .collect();
+        self.instances.insert(name, entries);
+        self.revision += 1;
+        Ok(count)
+    }
+
+    /// Total number of lightweight scene instances currently registered across all instance sets.
+    pub fn total_instance_count(&self) -> usize {
+        self.instances.values().map(Vec::len).sum()
     }
 
     // --- High-level modeling commands ---
@@ -706,6 +1117,10 @@ impl Scene {
         self.set_part(name, m)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Scene primitive constructor API"
+    )]
     pub fn add_cone(&mut self, name: &str, r_bot: f64, r_top: f64, h: f64, segs: usize, at: Vec3, axis: char) -> Result<MeshInvariants, SceneError> {
         if !h.is_finite() || h <= 1e-9 || !r_bot.is_finite() || !r_top.is_finite() || r_bot < 0.0 || r_top < 0.0 || r_bot.max(r_top) <= 1e-9 {
             return Err(SceneError::OpFailed(format!(
@@ -752,6 +1167,10 @@ impl Scene {
         self.set_part(name, m)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Scene primitive constructor API"
+    )]
     pub fn add_arc_tube(
         &mut self,
         name: &str,
@@ -900,15 +1319,26 @@ impl Scene {
 
     /// Combine ALL named scene parts into a single `PolyMesh`, preserving every part's materials and colors.
     pub fn merged_scene_mesh(&self) -> Result<PolyMesh, SceneError> {
-        if self.parts.is_empty() {
+        if self.parts.is_empty() && self.instances.is_empty() {
             return Err(SceneError::EmptyScene);
         }
-        let mut iter = self.parts.values();
-        let mut out = (*iter.next().unwrap().mesh).clone();
-        for p in iter {
-            out.append_mesh(&p.mesh);
+        let mut out: Option<PolyMesh> = None;
+        for p in self.parts.values() {
+            match &mut out {
+                None => out = Some((*p.mesh).clone()),
+                Some(acc) => acc.append_mesh(&p.mesh),
+            }
         }
-        Ok(out)
+        for inst_list in self.instances.values() {
+            for inst in inst_list {
+                let transformed = inst.trs.transform_mesh(&inst.mesh);
+                match &mut out {
+                    None => out = Some(transformed),
+                    Some(acc) => acc.append_mesh(&transformed),
+                }
+            }
+        }
+        out.ok_or(SceneError::EmptyScene)
     }
 
     /// Return the requested part, or the last modified part (avoiding exporting leaked temp operands).
@@ -916,8 +1346,8 @@ impl Scene {
         if let Some(p) = part_opt {
             return Ok((**self.get_part(p)?).clone());
         }
-        if let Some(last) = self.last_part_name() {
-            return Ok((*self.parts.get(last).unwrap().mesh).clone());
+        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
+            return Ok((*entry.mesh).clone());
         }
         self.merged_scene_mesh()
     }
@@ -931,8 +1361,7 @@ impl Scene {
             export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
-        if let Some(last) = self.last_part_name() {
-            let entry = self.parts.get(last).unwrap();
+        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
             export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
@@ -948,10 +1377,14 @@ impl Scene {
         let mut lines = vec![String::new()];
 
         let mut all_manifold = true;
+        let collapse_unchanged = prev.is_some() && self.parts.len() > 2;
+        let mut unchanged_names: Vec<&str> = Vec::new();
         for (name, entry) in &self.parts {
             let inv = &entry.inv;
+            let mut part_has_issue = false;
             if !inv.watertight || !inv.consistent_winding || inv.non_manifold_edges > 0 || inv.nan_verts > 0 || inv.has_negligible_volume() {
                 all_manifold = false;
+                part_has_issue = true;
                 warnings.push(format!(
                     "part '{name}' invalid solid (WT={} CW={} NM={} B={} vol={:.3e})",
                     inv.watertight, inv.consistent_winding, inv.non_manifold_edges, inv.boundary_edges, inv.volume
@@ -960,12 +1393,14 @@ impl Scene {
             let overlap = entry.overlap_check();
             if overlap == OverlapCheck::Overlap {
                 all_manifold = false;
+                part_has_issue = true;
                 warnings.push(format!(
                     "part '{name}' has overlapping/self-intersecting shells ({} components; use union=true)",
                     inv.components
                 ));
             }
             if overlap == OverlapCheck::Unverified {
+                part_has_issue = true;
                 warnings.push(format!(
                     "part '{name}': shell overlap check unverified (work budget exceeded; {} shells too densely interleaved to verify)",
                     inv.components
@@ -976,28 +1411,92 @@ impl Scene {
                     OverlapCheck::Clear => {}
                     OverlapCheck::Overlap => {
                         all_manifold = false;
+                        part_has_issue = true;
                         warnings.push(format!("part '{name}' has a self-intersecting surface (faces pass through each other)"));
                     }
                     OverlapCheck::Unverified => {
+                        part_has_issue = true;
                         warnings.push(format!("part '{name}': self-intersection check unverified (work budget exceeded)"));
                     }
                 }
             }
             if inv.degenerate_faces > 0 {
+                part_has_issue = true;
                 warnings.push(format!("part '{name}' has {} micro-sliver faces", inv.degenerate_faces));
             }
-            lines.push(inv.summary_line(name));
-            if entry.mesh.assembly {
-                lines.push(format!("  group: {} shells, not boolean-merged", inv.components));
+            let part_changed = match prev.and_then(|pm| pm.get(name)) {
+                None => true,
+                Some(old) => {
+                    (inv.volume - old.volume).abs() > 1e-4
+                        || inv.faces != old.faces
+                        || inv.verts != old.verts
+                        || inv.components != old.components
+                        || (0..3).any(|k| {
+                            (inv.bbox_min[k] - old.bbox_min[k]).abs() > 1e-5
+                                || (inv.bbox_max[k] - old.bbox_max[k]).abs() > 1e-5
+                        })
+                }
+            };
+            if collapse_unchanged && !part_changed && !part_has_issue {
+                unchanged_names.push(name.as_str());
+            } else {
+                lines.push(inv.summary_line(name));
+                if entry.mesh.assembly {
+                    lines.push(format!("  group: {} shells, not boolean-merged", inv.components));
+                }
             }
             invs.insert(name.clone(), inv.clone());
         }
+        if !unchanged_names.is_empty() {
+            const MAX_LISTED: usize = 12;
+            let preview = if unchanged_names.len() <= MAX_LISTED {
+                unchanged_names.join(", ")
+            } else {
+                format!(
+                    "{}, +{} more",
+                    unchanged_names[..MAX_LISTED].join(", "),
+                    unchanged_names.len() - MAX_LISTED
+                )
+            };
+            lines.push(format!("unchanged({}): {} (all WT=ok)", unchanged_names.len(), preview));
+        }
+
+        if !self.instances.is_empty() {
+            let total_inst = self.total_instance_count();
+            let summary: Vec<String> = self
+                .instances
+                .iter()
+                .map(|(k, v)| {
+                    if let Some(g) = v.first().and_then(|e| e.group.as_deref()) {
+                        format!("{k} x{} [{g}]", v.len())
+                    } else {
+                        format!("{k} x{}", v.len())
+                    }
+                })
+                .collect();
+            lines.push(format!(
+                "instances: {} ({} proto{}: {})",
+                total_inst,
+                self.instances.len(),
+                if self.instances.len() == 1 { "" } else { "s" },
+                summary.join(", ")
+            ));
+        }
 
         let status = if all_manifold { "OK" } else { "ERR" };
-        lines[0] = if self.unit == Unit::default() {
-            format!("{status} [{elapsed_ms:.2}ms] parts={}", self.parts.len())
+        let inst_suffix = if self.instances.is_empty() {
+            String::new()
         } else {
-            format!("{status} [{elapsed_ms:.2}ms] parts={} unit={}", self.parts.len(), self.unit)
+            format!(" insts={}", self.total_instance_count())
+        };
+        lines[0] = if self.unit == Unit::default() {
+            format!("{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix}", self.parts.len())
+        } else {
+            format!(
+                "{status} [{elapsed_ms:.2}ms] parts={}{inst_suffix} unit={}",
+                self.parts.len(),
+                self.unit
+            )
         };
 
         let mut diff_parts = Vec::new();
@@ -1029,6 +1528,9 @@ impl Scene {
         for note in &self.query_notes {
             lines.push(format!("query: {note}"));
         }
+        if let Some(sync) = self.sync_status(true) {
+            lines.push(sync);
+        }
 
         Observation {
             ok: all_manifold,
@@ -1037,6 +1539,78 @@ impl Scene {
             diff,
             warnings,
             text: lines.join("\n"),
+        }
+    }
+
+    /// Return a compact invariant & tag report for a single named part (on-demand drill-down).
+    pub fn observe_part(&self, name: &str) -> Result<String, SceneError> {
+        let entry = self
+            .parts
+            .get(name)
+            .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))?;
+        let mut lines = vec![entry.inv.summary_line(name)];
+        if self.unit != Unit::default() {
+            lines.push(format!("unit={}", self.unit));
+        }
+        if let Some(sync) = self.sync_status(false) {
+            lines.push(sync);
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
+    pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
+        use crate::invariants::{lint_part_invariants, LintFinding, LintReport, LintSeverity};
+        use crate::spatial::{classify_contact, ContactKind, PartContact};
+
+        let mut findings: Vec<LintFinding> = Vec::new();
+        let total_parts = self.parts.len();
+        for (name, entry) in &self.parts {
+            lint_part_invariants(name, &entry.inv, total_parts, opts, &mut findings);
+        }
+
+        // Pairwise assembly contact graph (bounded to <= 64 parts to keep lint < 5 ms).
+        let mut contacts: Vec<PartContact> = Vec::new();
+        if (2..=64).contains(&total_parts) {
+            let entries: Vec<(&String, &Arc<CachedPart>)> = self.parts.iter().collect();
+            for i in 0..entries.len() {
+                for j in (i + 1)..entries.len() {
+                    let (na, ea) = entries[i];
+                    let (nb, eb) = entries[j];
+                    let (kind, dist) = classify_contact(&ea.mesh, &eb.mesh, opts.grazing_ratio);
+                    if kind != ContactKind::Disjoint {
+                        contacts.push(PartContact {
+                            a: na.clone(),
+                            b: nb.clone(),
+                            kind,
+                            min_distance: dist,
+                        });
+                    }
+                    match kind {
+                        ContactKind::Intersecting => findings.push(LintFinding {
+                            severity: LintSeverity::Warn,
+                            code: "PART_INTERSECTION".into(),
+                            part: format!("{na}<->{nb}"),
+                            message: "parts volumetrically interpenetrate (add clearance or boolean-union)".into(),
+                        }),
+                        ContactKind::NearGap => findings.push(LintFinding {
+                            severity: LintSeverity::Warn,
+                            code: "GRAZING_GAP".into(),
+                            part: format!("{na}<->{nb}"),
+                            message: format!(
+                                "unintended micro-gap (min_dist={dist:.5}); seat flush with on()/align() or widen clearance"
+                            ),
+                        }),
+                        ContactKind::FlushContact | ContactKind::Disjoint => {}
+                    }
+                }
+            }
+        }
+
+        LintReport {
+            clean: findings.is_empty(),
+            findings,
+            contacts,
         }
     }
 }

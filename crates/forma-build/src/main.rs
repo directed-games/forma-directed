@@ -100,7 +100,10 @@ fn main() {
     });
 
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&reports).unwrap());
+        println!("{}", serde_json::to_string_pretty(&reports).unwrap_or_else(|e| {
+            eprintln!("ERR: cannot encode the report: {e}");
+            process::exit(2);
+        }));
     } else {
         let width = reports.iter().map(|r| r.asset.len()).max().unwrap_or(0);
         for r in &reports {
@@ -117,7 +120,7 @@ fn main() {
             }
         }
         let count = |s: Status| reports.iter().filter(|r| r.verdict == s).count();
-        let out_dir = opts.out_dir.clone().unwrap_or(manifest.out_dir.clone());
+        let out_dir = opts.out_dir.unwrap_or(manifest.out_dir);
         println!(
             "{} pass, {} warn, {} fail -> {}",
             count(Status::Pass),

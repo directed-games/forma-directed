@@ -402,7 +402,7 @@ pub fn build_asset(asset: &Asset, out_dir: &Path, opts: &BuildOptions) -> AssetR
         r.verdict = r.checks.iter().map(|c| c.status).max().unwrap_or(Status::Pass);
         r.elapsed_ms = (t0.elapsed().as_secs_f64() * 1e4).round() / 10.0;
         if let Ok(json) = serde_json::to_string_pretty(&r) {
-            let _ = std::fs::write(&report_path, json + "\n");
+            let _ = std::fs::write(&report_path, format!("{json}\n"));
         }
         r
     };
@@ -708,11 +708,12 @@ pub fn build_all(manifest: &Manifest, opts: &BuildOptions) -> Result<Vec<AssetRe
                     break;
                 }
                 let r = build_asset(assets[i], &out_dir, opts);
-                results.lock().unwrap()[i] = Some(r);
+                results.lock().expect("no worker panics while holding the lock")[i] = Some(r);
             });
         }
     });
-    let reports: Vec<AssetReport> = results.into_inner().unwrap().into_iter().flatten().collect();
+    let reports: Vec<AssetReport> =
+        results.into_inner().expect("no worker panics while holding the lock").into_iter().flatten().collect();
     let summary = serde_json::json!({
         "schema": "forma-build/summary@1",
         "forma_version": env!("CARGO_PKG_VERSION"),
@@ -724,7 +725,8 @@ pub fn build_all(manifest: &Manifest, opts: &BuildOptions) -> Result<Vec<AssetRe
         })).collect::<Vec<_>>(),
     });
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create '{}': {e}", out_dir.display()))?;
-    std::fs::write(out_dir.join("build-report.json"), serde_json::to_string_pretty(&summary).unwrap() + "\n")
+    let summary_json = serde_json::to_string_pretty(&summary).map_err(|e| format!("cannot encode build-report.json: {e}"))?;
+    std::fs::write(out_dir.join("build-report.json"), format!("{summary_json}\n"))
         .map_err(|e| format!("cannot write build-report.json: {e}"))?;
     Ok(reports)
 }

@@ -20,9 +20,9 @@ fn max_3mf_coord(xml: &str, axis: char) -> f64 {
     xml.split("<vertex ")
         .skip(1)
         .map(|v| {
-            let start = v.find(&key).unwrap() + key.len();
-            let end = start + v[start..].find('"').unwrap();
-            v[start..end].parse::<f64>().unwrap()
+            let start = v.find(&key).expect("vertex axis attr") + key.len();
+            let end = start + v[start..].find('"').expect("closing quote");
+            v[start..end].parse::<f64>().expect("valid vertex coord")
         })
         .fold(f64::NEG_INFINITY, f64::max)
 }
@@ -105,10 +105,17 @@ fn default_exports_stay_metres() {
 
 fn glb_position_extent(glb: &[u8]) -> [f64; 3] {
     let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-    let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
-    let min = gltf["accessors"][0]["min"].as_array().unwrap();
-    let max = gltf["accessors"][0]["max"].as_array().unwrap();
-    [0, 1, 2].map(|k| max[k].as_f64().unwrap() - min[k].as_f64().unwrap())
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + jlen]).expect("valid glb json");
+    let min = gltf["accessors"][0]["min"]
+        .as_array()
+        .expect("accessor min array");
+    let max = gltf["accessors"][0]["max"]
+        .as_array()
+        .expect("accessor max array");
+    [0, 1, 2].map(|k| {
+        max[k].as_f64().expect("max coord") - min[k].as_f64().expect("min coord")
+    })
 }
 
 #[test]
@@ -123,6 +130,32 @@ fn glb_is_scaled_to_metres_because_gltf_is_defined_in_metres() {
 
     let m = export_mesh_bytes_with_unit(&slab(), "glb", Unit::Meter).unwrap();
     assert!((glb_position_extent(&m)[0] - 100.0).abs() < 1e-4);
+}
+
+#[test]
+fn glb_import_converts_metres_back_to_the_scene_unit() {
+    // A .glb written in a mm/inch scene must load back at its authored size.
+    for unit in [Unit::Millimeter, Unit::Inch, Unit::Meter] {
+        let mut s = Scene::new();
+        s.unit = unit;
+        let glb = s.export_mesh_bytes(&slab(), "glb").unwrap();
+        s.insert_asset("slab.glb", glb);
+        let size = s.load_asset_mesh("slab.glb").unwrap().aabb().size();
+        assert!(
+            (size.x - 100.0).abs() < 1e-4 && (size.y - 50.0).abs() < 1e-4 && (size.z - 20.0).abs() < 1e-4,
+            "{unit:?}: {size:?}"
+        );
+    }
+
+    // STL/OBJ carry no unit, so they load back unchanged in any scene unit.
+    let mut s = Scene::new();
+    s.unit = Unit::Millimeter;
+    for ext in ["stl", "obj"] {
+        let key = format!("slab.{ext}");
+        s.insert_asset(key.clone(), export_mesh_bytes(&slab(), ext).unwrap());
+        let size = s.load_asset_mesh(&key).unwrap().aabb().size();
+        assert!((size.x - 100.0).abs() < 1e-4, "{ext}: {size:?}");
+    }
 }
 
 #[test]

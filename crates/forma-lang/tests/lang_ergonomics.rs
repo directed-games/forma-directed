@@ -21,7 +21,7 @@ fn scalar(s: &Scene, name: &str) -> f64 {
 }
 
 fn bbox(s: &Scene, part: &str) -> ([f64; 3], [f64; 3]) {
-    let bb = s.get_part(part).unwrap().aabb();
+    let bb = s.get_part(part).expect("test setup").aabb();
     (bb.min.to_array(), bb.max.to_array())
 }
 

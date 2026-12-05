@@ -13,15 +13,15 @@ fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut saw_iend = false;
 
     while pos + 12 <= png.len() {
-        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().expect("4-byte chunk len")) as usize;
         let tag = &png[pos + 4..pos + 8];
         let data = &png[pos + 8..pos + 8 + len];
         pos += 12 + len;
         match tag {
             b"IHDR" => {
                 assert_eq!(len, 13);
-                width = u32::from_be_bytes(data[0..4].try_into().unwrap());
-                height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                width = u32::from_be_bytes(data[0..4].try_into().expect("4-byte width"));
+                height = u32::from_be_bytes(data[4..8].try_into().expect("4-byte height"));
                 assert_eq!(data[8], 8, "expected 8-bit depth");
                 assert_eq!(data[9], 2, "expected truecolor RGB");
             }
@@ -154,8 +154,10 @@ fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
 
 fn make_two_colored_parts_scene() -> Scene {
     let mut scene = Scene::new();
-    scene.add_box("part_red", 2.0, 2.0, 2.0, Vec3::new(-3.0, 0.0, 0.0)).unwrap();
-    let mut red_mesh = (**scene.get_part("part_red").unwrap()).clone();
+    scene
+        .add_box("part_red", 2.0, 2.0, 2.0, Vec3::new(-3.0, 0.0, 0.0))
+        .expect("add part_red");
+    let mut red_mesh = (**scene.get_part("part_red").expect("get part_red")).clone();
     red_mesh.assign_material(
         Material {
             name: "red".into(),
@@ -166,10 +168,12 @@ fn make_two_colored_parts_scene() -> Scene {
         },
         None,
     );
-    scene.set_part("part_red", red_mesh).unwrap();
+    scene.set_part("part_red", red_mesh).expect("set part_red");
 
-    scene.add_box("part_green", 2.0, 2.0, 2.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
-    let mut green_mesh = (**scene.get_part("part_green").unwrap()).clone();
+    scene
+        .add_box("part_green", 2.0, 2.0, 2.0, Vec3::new(3.0, 0.0, 0.0))
+        .expect("add part_green");
+    let mut green_mesh = (**scene.get_part("part_green").expect("get part_green")).clone();
     green_mesh.assign_material(
         Material {
             name: "green".into(),
@@ -180,7 +184,9 @@ fn make_two_colored_parts_scene() -> Scene {
         },
         None,
     );
-    scene.set_part("part_green", green_mesh).unwrap();
+    scene
+        .set_part("part_green", green_mesh)
+        .expect("set part_green");
     scene
 }
 
@@ -335,4 +341,61 @@ fn export_blueprint_svg_scene_spans_all_parts() {
     assert!(disk_svg.contains("forma_scene"), "expected scene title in disk SVG");
     assert!(disk_svg.contains("SIZE: 8.000 x 2.000 x 2.000 m"), "expected combined bbox in disk SVG");
     assert_eq!(disk_svg.len(), svg.len());
+}
+
+#[test]
+fn scene_revision_staleness_and_view_bytes_helpers() {
+    let mut scene = Scene::new();
+    assert_eq!(scene.revision(), 0);
+    assert!(!scene.is_stale_since_render());
+    assert!(!scene.is_stale_since_export());
+    assert_eq!(scene.sync_status(true), None);
+
+    scene.add_box("a", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
+    let rev1 = scene.revision();
+    assert!(rev1 > 0);
+    scene.mark_rendered();
+    scene.mark_exported();
+    assert!(!scene.is_stale_since_render());
+    assert!(!scene.is_stale_since_export());
+    assert_eq!(scene.sync_status(true), None);
+
+    // Aborted transaction restores revision so staleness stays false
+    let tx = scene.begin_transaction();
+    scene.add_box("b", 1.0, 1.0, 1.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
+    assert!(scene.is_stale_since_render());
+    scene.abort_transaction(tx);
+    assert_eq!(scene.revision(), rev1);
+    assert!(!scene.is_stale_since_render());
+    assert!(!scene.is_stale_since_export());
+
+    // Checkpoint + edit + rollback keeps revision monotonic (stale relative to earlier render)
+    scene.checkpoint("v1");
+    scene.add_box("b", 1.0, 1.0, 1.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
+    let rev2 = scene.revision();
+    assert!(rev2 > rev1);
+    assert!(scene.is_stale_since_render());
+    assert!(scene.is_stale_since_export());
+    scene.mark_rendered();
+    assert!(!scene.is_stale_since_render());
+    scene.rollback("v1").unwrap();
+    assert!(scene.revision() > rev2);
+    assert!(scene.is_stale_since_render());
+
+    // Single-part drill-down and named view-bytes rendering
+    let part_report = scene.observe_part("a").unwrap();
+    assert!(part_report.contains("- a:"), "{part_report}");
+    assert!(part_report.contains("sync: rev=r"), "{part_report}");
+    assert!(matches!(scene.observe_part("nope"), Err(SceneError::UnknownPart(..))));
+
+    for view in ["quad", "front", "back", "right", "left", "top", "iso"] {
+        let single_png = scene.render_preview_view_bytes(Some("a"), 128, view).unwrap();
+        let (w, h, _) = decode_png_rgb(&single_png);
+        assert_eq!((w, h), (128, 128));
+
+        let scene_png = scene.render_preview_scene_view_bytes(128, view).unwrap();
+        let (sw, sh, _) = decode_png_rgb(&scene_png);
+        assert_eq!((sw, sh), (128, 128));
+    }
+    assert!(scene.render_preview_view_bytes(Some("a"), 128, "invalid_view").is_err());
 }

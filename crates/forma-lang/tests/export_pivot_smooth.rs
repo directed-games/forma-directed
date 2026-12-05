@@ -1,12 +1,12 @@
 //! Production GLB export: node pivots (`pivot(...)`) and the scene auto-smooth default (`smooth(35)`).
-use forma_core::export::ExportSettings;
+use forma_core::export_opts::ExportSettings;
 use forma_core::{Pivot, Scene};
 use forma_lang::{eval_script, Dialect};
 use serde_json::Value;
 
 fn glb_json(glb: &[u8]) -> Value {
     let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-    serde_json::from_slice(&glb[20..20 + len]).unwrap()
+    serde_json::from_slice(&glb[20..20 + len]).expect("test setup")
 }
 
 fn run(src: &str) -> Scene {
@@ -16,31 +16,31 @@ fn run(src: &str) -> Scene {
 }
 
 fn node<'a>(json: &'a Value, name: &str) -> &'a Value {
-    json["nodes"].as_array().unwrap().iter().find(|n| n["name"] == name).expect("node exists")
+    json["nodes"].as_array().expect("test setup").iter().find(|n| n["name"] == name).expect("node exists")
 }
 
 fn translation(n: &Value) -> [f64; 3] {
     match n.get("translation") {
-        Some(t) => [t[0].as_f64().unwrap(), t[1].as_f64().unwrap(), t[2].as_f64().unwrap()],
+        Some(t) => [t[0].as_f64().expect("test setup"), t[1].as_f64().expect("test setup"), t[2].as_f64().expect("test setup")],
         None => [0.0; 3],
     }
 }
 
 /// Local (node-space) POSITION bounds of a node's first primitive, glTF Y-up metres.
 fn local_bounds(json: &Value, n: &Value) -> ([f64; 3], [f64; 3]) {
-    let mesh = &json["meshes"][n["mesh"].as_u64().unwrap() as usize];
-    let acc = &json["accessors"][mesh["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap() as usize];
-    let v = |k: &str, i: usize| acc[k][i].as_f64().unwrap();
+    let mesh = &json["meshes"][n["mesh"].as_u64().expect("test setup") as usize];
+    let acc = &json["accessors"][mesh["primitives"][0]["attributes"]["POSITION"].as_u64().expect("test setup") as usize];
+    let v = |k: &str, i: usize| acc[k][i].as_f64().expect("test setup");
     ([v("min", 0), v("min", 1), v("min", 2)], [v("max", 0), v("max", 1), v("max", 2)])
 }
 
 fn vertex_count(json: &Value, n: &Value) -> u64 {
-    let mesh = &json["meshes"][n["mesh"].as_u64().unwrap() as usize];
+    let mesh = &json["meshes"][n["mesh"].as_u64().expect("test setup") as usize];
     mesh["primitives"]
         .as_array()
-        .unwrap()
+        .expect("test setup")
         .iter()
-        .map(|p| json["accessors"][p["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"].as_u64().unwrap())
+        .map(|p| json["accessors"][p["attributes"]["POSITION"].as_u64().expect("test setup") as usize]["count"].as_u64().expect("test setup"))
         .sum()
 }
 
@@ -98,7 +98,7 @@ fn part_pivot_overrides_scene_default_and_point_pivot_is_a_hinge() {
 #[test]
 fn single_part_export_honours_pivot_and_units() {
     let s = run("units(\"mm\")\npivot(\"base\")\nbolt = cyl(5, 40) | move(100, 0, 20)\n");
-    let bytes = s.export_mesh_bytes(&s.get_part("bolt").unwrap().clone(), "glb").unwrap();
+    let bytes = s.export_mesh_bytes(s.get_part("bolt").unwrap(), "glb").unwrap();
     let json = glb_json(&bytes);
     let n = &json["nodes"][0];
     assert_eq!(n["name"], "forma_mesh");
@@ -108,13 +108,20 @@ fn single_part_export_honours_pivot_and_units() {
 }
 
 #[test]
-fn scene_smooth_default_smooths_untouched_parts_but_never_explicit_flat_ones() {
-    let flat_ref = run("ball = sphere(1)\n");
+fn scene_smooth_default_applies_to_untouched_parts_only() {
+    let flat_ref = run("ball = sphere(1) | flat()\n");
     let flat_json = glb_json(&flat_ref.export_scene_glb_bytes(true).unwrap());
     let flat_verts = vertex_count(&flat_json, node(&flat_json, "ball"));
 
-    let s = run("smooth(35)\nball = sphere(1)\nfacet = sphere(1) | flat()\n");
-    assert_eq!(s.export_settings.smooth_deg, Some(35.0));
+    // With no statement, parts are auto-smoothed at the built-in angle.
+    let d = run("ball = sphere(1)\n");
+    assert_eq!(d.export_settings.smooth_deg, None);
+    let d_json = glb_json(&d.export_scene_glb_bytes(true).unwrap());
+    assert!(vertex_count(&d_json, node(&d_json, "ball")) * 2 < flat_verts, "built-in default welds shared normals");
+
+    // A bare smooth() sets the scene default; an explicit flat() on a part still wins.
+    let s = run("smooth(50)\nball = sphere(1)\nfacet = sphere(1) | flat()\n");
+    assert_eq!(s.export_settings.smooth_deg, Some(50.0));
     let json = glb_json(&s.export_scene_glb_bytes(true).unwrap());
     let smooth_verts = vertex_count(&json, node(&json, "ball"));
     assert!(
@@ -125,9 +132,16 @@ fn scene_smooth_default_smooths_untouched_parts_but_never_explicit_flat_ones() {
 }
 
 #[test]
-fn bare_flat_clears_the_scene_smooth_default() {
-    let s = run("smooth(40)\nflat()\nball = sphere(1)\n");
-    assert_eq!(s.export_settings.smooth_deg, None);
+fn bare_flat_makes_untouched_parts_flat_but_not_explicitly_smoothed_ones() {
+    let flat_ref = run("ball = sphere(1) | flat()\n");
+    let flat_json = glb_json(&flat_ref.export_scene_glb_bytes(true).unwrap());
+    let flat_verts = vertex_count(&flat_json, node(&flat_json, "ball"));
+
+    let s = run("smooth(40)\nflat()\nball = sphere(1)\nround = sphere(1) | smooth(60)\n");
+    assert_eq!(s.export_settings.smooth_deg, Some(0.0));
+    let json = glb_json(&s.export_scene_glb_bytes(true).unwrap());
+    assert_eq!(vertex_count(&json, node(&json, "ball")), flat_verts, "untouched part follows the flat default");
+    assert!(vertex_count(&json, node(&json, "round")) * 2 < flat_verts, "explicit smooth() wins over the default");
 }
 
 #[test]

@@ -12,7 +12,7 @@ impl Tmp {
     fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!("forma_tex_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&p).expect("test setup");
         Tmp(p)
     }
 }
@@ -46,7 +46,7 @@ fn draw(dir: &Path, name: &str, w: f64, h: f64, colour: impl Fn(f64, f64) -> Rgb
             rgb[o..o + 3].copy_from_slice(&colour((x as f64 + 0.5) / sw as f64, (y as f64 + 0.5) / sh as f64));
         }
     }
-    std::fs::write(dir.join(format!("{name}.png")), png_bytes(&ViewImage { w: cw as u32, h: ch as u32, rgb })).unwrap();
+    std::fs::write(dir.join(format!("{name}.png")), png_bytes(&ViewImage { w: cw as u32, h: ch as u32, rgb })).expect("test setup");
 }
 
 fn scene_of(src: &str) -> Scene {
@@ -57,8 +57,8 @@ fn scene_of(src: &str) -> Scene {
 
 fn bake(refs: &RefSet, scene: &Scene) -> Bake {
     let names = scene.part_names();
-    let parts: Vec<(&str, &PolyMesh)> = names.iter().map(|n| (n.as_str(), scene.get_part(n).unwrap().as_ref())).collect();
-    refs.bake(&parts, &BakeOptions { size: 256, ..Default::default() }).unwrap()
+    let parts: Vec<(&str, &PolyMesh)> = names.iter().map(|n| (n.as_str(), scene.get_part(n).expect("test setup").as_ref())).collect();
+    refs.bake(&parts, &BakeOptions { size: 256, ..Default::default() }).expect("test setup")
 }
 
 /// Colour of the textured model seen from `yaw`/`pitch`, at `(u, v)` of the picture (0..1).
@@ -227,7 +227,7 @@ fn glb_chunks(glb: &[u8]) -> (serde_json::Value, &[u8]) {
     let bin_at = 20 + json_len;
     assert_eq!(&glb[bin_at + 4..bin_at + 8], b"BIN\0");
     assert_eq!(bin_at + 8 + word(bin_at), glb.len(), "binary chunk runs to the end");
-    (serde_json::from_slice(&glb[20..bin_at]).unwrap(), &glb[bin_at + 8..])
+    (serde_json::from_slice(&glb[20..bin_at]).expect("test setup"), &glb[bin_at + 8..])
 }
 
 #[test]

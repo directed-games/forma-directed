@@ -222,7 +222,7 @@ pub fn coincident_area(a: &PolyMesh, b: &PolyMesh, tol: f64, ground_z: Option<f6
             };
             let pa: Vec<(f64, f64)> = t.p.iter().map(|q| project(*q, ax)).collect();
             let pb: Vec<(f64, f64)> = u.p.iter().map(|q| project(*q, ax)).collect();
-            let mut pa_ccw = pa.clone();
+            let mut pa_ccw = pa;
             if signed_area(&pa_ccw) < 0.0 {
                 pa_ccw.reverse();
             }

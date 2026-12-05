@@ -5,18 +5,18 @@ use serde_json::Value;
 
 fn glb_json(glb: &[u8]) -> Value {
     let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-    serde_json::from_slice(&glb[20..20 + len]).unwrap()
+    serde_json::from_slice(&glb[20..20 + len]).expect("test setup")
 }
 
 fn scene_glb(src: &str) -> (Scene, Vec<u8>) {
     let mut s = Scene::new();
     eval_script(&mut s, Dialect::Pipe, src).expect("script evaluates");
-    let glb = s.export_scene_glb_bytes(true).unwrap();
+    let glb = s.export_scene_glb_bytes(true).expect("test setup");
     (s, glb)
 }
 
 fn material<'a>(json: &'a Value, name: &str) -> &'a Value {
-    json["materials"].as_array().unwrap().iter().find(|m| m["name"] == name).expect("material exists")
+    json["materials"].as_array().expect("test setup").iter().find(|m| m["name"] == name).expect("material exists")
 }
 
 #[test]

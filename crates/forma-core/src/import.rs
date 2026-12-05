@@ -111,7 +111,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
             for i in 0..n_tris {
                 let base = 84 + i * 50 + 12; // skip normal (12 bytes)
                 let mut tri = [0usize; 3];
-                for k in 0..3 {
+                for (k, slot) in tri.iter_mut().enumerate() {
                     let off = base + k * 12;
                     let x = f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64;
                     let y = f32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]) as f64;
@@ -120,7 +120,7 @@ pub fn read_stl_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                         return Err("STL contains non-finite vertex".into());
                     }
                     let p = Vec3::new(x, y, z);
-                    tri[k] = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
+                    *slot = *weld.entry(weld_key(p)).or_insert_with(|| mesh.add_vert(p));
                 }
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                     mesh.add_face(SmallVec::from_slice(&tri), 0, Some("imported"));
@@ -442,7 +442,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                 .and_then(|last| last.checked_mul(pos_stride))
                 .and_then(|span| pos_off.checked_add(span))
                 .and_then(|end| end.checked_add(12));
-            if pos_stride < 12 || pos_count == 0 || pos_end.map_or(true, |end| end > bin.len()) {
+            if pos_stride < 12 || pos_count == 0 || pos_end.is_none_or(|end| end > bin.len()) {
                 return Err("GLB POSITION buffer slice out of bounds".into());
             }
             if pos_count > MAX_IMPORT_FACES * 3 {
@@ -492,29 +492,40 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                             ])
                         })
                         .unwrap_or([0.72, 0.75, 0.80, 1.0]);
-                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
+                    let metallic = pbr.and_then(|p| p.get("metallicFactor")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                     let roughness = pbr.and_then(|p| p.get("roughnessFactor")).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
-                    let slot = out.materials.len() as u16;
                     let emissive = mval
                         .get("emissiveFactor")
                         .and_then(|v| v.as_array())
                         .filter(|a| a.len() >= 3)
-                        .map(|a| {
-                            let c = crate::export::linear_rgba_to_srgb([
-                                a[0].as_f64().unwrap_or(0.0) as f32,
-                                a[1].as_f64().unwrap_or(0.0) as f32,
-                                a[2].as_f64().unwrap_or(0.0) as f32,
-                                1.0,
-                            ]);
-                            [c[0], c[1], c[2]]
-                        })
-                        .unwrap_or([0.0; 3]);
-                    let emissive_strength = mval
-                        .pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength")
+                        .map(|a| [
+                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                        ])
+                        .unwrap_or([0.0, 0.0, 0.0]);
+                    let exts = mval.get("extensions");
+                    let emissive_strength = exts
+                        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                        .and_then(|e| e.get("emissiveStrength"))
                         .and_then(|v| v.as_f64())
                         .unwrap_or(1.0) as f32;
-                    let double_sided = mval.get("doubleSided").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let transmission = exts
+                        .and_then(|e| e.get("KHR_materials_transmission"))
+                        .and_then(|e| e.get("transmissionFactor"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    let ior = exts
+                        .and_then(|e| e.get("KHR_materials_ior"))
+                        .and_then(|e| e.get("ior"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.5) as f32;
+                    let double_sided = mval
+                        .get("doubleSided")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
+                    let slot = out.materials.len() as u16;
                     out.materials.push(Material {
                         name,
                         color: col,
@@ -522,6 +533,8 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                         roughness,
                         emissive,
                         emissive_strength,
+                        transmission,
+                        ior,
                         double_sided,
                     });
                     mat_map.insert(mi, slot);
@@ -548,7 +561,7 @@ pub fn read_glb_bytes_with_opts(bytes: &[u8], yup_override: Option<bool>) -> Res
                     other => return Err(format!("GLB unsupported index componentType {other}")),
                 };
                 let iend = count.checked_mul(elem_sz).and_then(|n| ioff.checked_add(n));
-                if iend.map_or(true, |end| end > bin.len()) {
+                if iend.is_none_or(|end| end > bin.len()) {
                     return Err("GLB indices buffer out of bounds".into());
                 }
                 if count > MAX_IMPORT_FACES * 3 + 3 {

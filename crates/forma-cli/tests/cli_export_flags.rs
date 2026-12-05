@@ -11,8 +11,8 @@ fn run_forma(args: &[&str], stdin_data: &str) -> (i32, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn forma binary");
-    child.stdin.as_mut().unwrap().write_all(stdin_data.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.stdin.as_mut().expect("test setup").write_all(stdin_data.as_bytes()).expect("test setup");
+    let out = child.wait_with_output().expect("test setup");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
@@ -21,10 +21,10 @@ fn tmp_glb(tag: &str) -> PathBuf {
 }
 
 fn glb_json(path: &PathBuf) -> serde_json::Value {
-    let glb = std::fs::read(path).unwrap();
+    let glb = std::fs::read(path).expect("test setup");
     let _ = std::fs::remove_file(path);
     let len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
-    serde_json::from_slice(&glb[20..20 + len]).unwrap()
+    serde_json::from_slice(&glb[20..20 + len]).expect("test setup")
 }
 
 #[test]

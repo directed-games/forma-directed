@@ -7,13 +7,13 @@ impl Tmp {
     fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!("forma_build_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&p).expect("test setup");
         Tmp(p)
     }
     fn write(&self, rel: &str, text: &str) -> PathBuf {
         let p = self.0.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
+        std::fs::create_dir_all(p.parent().expect("test setup")).expect("test setup");
+        std::fs::write(&p, text).expect("test setup");
         p
     }
 }

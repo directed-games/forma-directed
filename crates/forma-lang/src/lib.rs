@@ -69,17 +69,36 @@ pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/forma_pipe.gbnf"
 /// Concise reference for Forma-Pipe (~485 o200k tokens).
 /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
 pub const SPEC_PIPE: &str = r#"Forma-Pipe (Z-up, watertight, default m; scalars persist):
-name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)]; math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi if(c,a,b) xs[i]; last exports, export scene=true for .glb/.png/.svg).
+name = expr | op (multi-line |; _tmp local; del("name"); def f(a=1)=expr; [e for i in range(n)]; math +-*/ sqrt sin cos tan asin acos atan atan2 abs pi if(c,a,b) xs[i]; last exports; pass --scene (CLI) or scene=true (MCP) to export/render ALL parts).
 Prims (at=(x,y,z)|[...], z0=Z, rot=(rx,ry,rz)):
 box(sx,sy,sz) cyl(r,h,segs=32,axis=z) [6:k*60deg] cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h)
-revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=)
+revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...],t=0) sheet([[(x,y,z),...],...],t=0.02,closed=false) gear(z,m=,h=,bore=)
 arc_tube(center=,rx=,rz=,start=-90,end=90,r=) tube([(x,y,z),...],r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=)
 Ops (| or op(m,...); add/cut take at=):
 add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=z) shell(t,open_top=true) subsurf(levels=1,crease=false)
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
-mat(name,color=(r,g,b),metallic=,roughness=) color(r,g,b) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z)
-Topics: deform|curves|uv|remesh|scene|lang"#;
+mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
+Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate) remesh(remesh,bisect,load) scene(group,inst) lang(def,if,lists)"#;
+
+/// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
+pub fn op_usage_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
+        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts])"),
+        "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
+        "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
+        "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)"),
+        "unwrap" | "uv" => Some("unwrap(angle=45, margin=0.01)"),
+        "decimate" | "lod" => Some("decimate(ratio=0.5, faces=)"),
+        "remesh" => Some("remesh(voxel_size=0.0)"),
+        "bisect" => Some("bisect(normal=(0,0,1), offset=0.0, clear_inner=false)"),
+        "load" | "import" => Some("load(\"path.glb|obj|stl\", yup=)"),
+        "group" => Some("group(\"parent/child\") or group(\"parent/child\", [\"a\", \"b\"])"),
+        "inst" | "instance" => Some("inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=, group=, name=)"),
+        _ => None,
+    }
+}
 
 /// Progressive on-demand domain specs (loaded only when requested).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
@@ -102,7 +121,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "uv" | "normals" => Ok(
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\
              - `smooth(angle=35, weighted=true)` / `flat()` — auto-smooth & area/angle-weighted normals in GLB (set last)\n\
-             - Bare `smooth(35)` sets a scene default for parts that never called `smooth()`/`flat()`; bare `flat()` clears it\n\
+             - Parts are auto-smoothed at 35 degrees unless they call `smooth()`/`flat()`; bare `smooth(50)` or bare `flat()` changes that default for the whole scene\n\
              - `mat(name, color=, alpha=0.4, emissive=(r,g,b), glow=5, double_sided=true)` — glTF transparency (BLEND), emission (glow>1 uses KHR_materials_emissive_strength), two-sided cards/foliage\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
@@ -111,15 +130,17 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
             "Forma-Pipe // Remesh, Bisect & Import:\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — exact watertight half-space plane cut + planar cap\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in forma-server)"
+             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in forma-server)\n\
+             - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
         "scene" => Ok(
-            "Forma-Pipe // Multi-Object Scene Graph & Previews:\n\
-             - Pass `scene: true` to MCP `export` (or `--scene` in `forma eval`) for:\n\
-               - `.glb` / `.blend`: export all named parts as separate scene nodes with shared mesh instancing.\n\
-               - `.png` / `.svg`: render or draw all named scene parts together with their materials (no need to boolean-merge a dummy assembly).\n\
-             - Prefix temporary/helper meshes with `_` (e.g. `_cut = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part with `del(\"name\")`.\n\
-             - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). Bare `smooth(35)` auto-smooths parts with no `smooth()`/`flat()`.
+            "Forma-Pipe // Multi-Object Scene Graph, Hierarchy & Instancing:\n\
+             - `part = expr | group(\"pavilion/drum\")` or `group(\"pavilion/drum\", [\"a\", \"b\"])` — build nested glTF parent/child node hierarchies with zero booleans.\n\
+             - `inst(proto, at=[(x,y,z),...], rot=[(rx,ry,rz),...], scale=..., group=\"pavilion/grille\", name=\"bar\")` — spawn lightweight instances sharing 1 `Arc<PolyMesh>` prototype (O(1) RAM, 1-line observe summary, shared glTF mesh).\n\
+             - Automatic O(V) GLB deduplication also collapses identical/translated/rotated/scaled parts into 1 shared glTF mesh automatically.\n\
+             - Pass `scene: true` to MCP `export` (or `--scene` in `forma eval` / `forma render` / `forma draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
+             - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`.\n\
+             - Engine-ready GLB nodes: bare `pivot(\"base\"|\"center\"|\"origin\")` sets every node's origin (geometry is stored relative to it; world placement unchanged); per part `| pivot(\"base\")` or a hinge point `| pivot((x,y,z))` (set last). Bare `smooth(50)` / `flat()` set the default for parts that never call `smooth()`/`flat()`.\n\
              - `group(a, b, ...)` or `group([list])`: one part from closed solids that touch or overlap, without a boolean (cloth folds, rope coils, props planted in a base). `--strict` accepts it; each shell must still be closed. Use `add` when a single skin matters (3D printing); booleans reject a group."
         ),
         "lang" | "language" => Ok(
@@ -247,5 +268,50 @@ mod tests {
         let p = s.get_part("p").unwrap();
         let bb = p.aabb();
         assert!(bb.max.y > 0.35, "expected X-axis curve warp to displace in Y, got bbox={bb:?}");
+    }
+
+    #[test]
+    fn test_features_query_in_pipe() {
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+        let obs = eval_script(
+            &mut s,
+            Dialect::Pipe,
+            "units(\"mm\")\n\
+             plate = box(40, 20, 4) | cut(cyl(5, 10))\n\
+             n = features(plate)\n",
+        )
+        .unwrap();
+        assert!(obs.ok, "{}", obs.text);
+        assert!(obs.text.contains("features(plate):"), "{}", obs.text);
+        assert!(obs.text.contains("planes(6):"), "{}", obs.text);
+        assert!(obs.text.contains("cylinders(1):"), "{}", obs.text);
+        assert!(obs.text.contains("bore axis=+z r=5.000"), "{}", obs.text);
+        assert!(obs.text.contains("unit=mm"), "{}", obs.text);
+        assert_eq!(s.get_scalar("n"), Some(7.0));
+    }
+
+    #[test]
+    fn test_topic_usage_hints_on_error_and_spec_discovery() {
+        for op in ["solidify", "deform", "bezier", "nurbs", "sweep", "unwrap", "decimate", "remesh", "bisect", "load"] {
+            assert!(SPEC_PIPE.contains(op), "SPEC_PIPE should advertise topic op '{op}'");
+        }
+        let mut s = Scene::new();
+        s.strict_manifold = true;
+
+        let e_solidify = eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1) | solidify()").unwrap_err();
+        assert!(e_solidify.contains("(usage: solidify(t, offset=-1.0, open_top=false))"), "{e_solidify}");
+
+        let e_deform = eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1) | deform()").unwrap_err();
+        assert!(e_deform.contains("(usage: deform("), "{e_deform}");
+
+        let e_sweep = eval_script(&mut s, Dialect::Pipe, "a = sweep()").unwrap_err();
+        assert!(e_sweep.contains("(usage: sweep(profile2d, path3d"), "{e_sweep}");
+
+        let e_bisect = eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1) | bisect(normal=123)").unwrap_err();
+        assert!(e_bisect.contains("(usage: bisect(normal=(0,0,1), offset=0.0, clear_inner=false))"), "{e_bisect}");
+
+        let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
+        assert!(e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=))"), "{e_load}");
     }
 }

@@ -516,7 +516,9 @@ impl RefSet {
         }
         let rest: String = parts[1..].iter().map(|p| format!(" | intersect({p})")).collect();
         lines.push(format!("hull = {}{rest}", parts[0]));
-        Ok(lines.join("\n") + "\n")
+        let mut text = lines.join("\n");
+        text.push('\n');
+        Ok(text)
     }
 
     /// Score `meshes` against every reference view. With `out_dir`, also writes `sheet.png`:
@@ -581,7 +583,7 @@ impl RefSet {
             let blobs = |d: &Mask| -> Vec<Blob> {
                 let k = ((0.006 * w.max(h) as f64).round() as usize).max(1);
                 let (_, mut comps) = d.erode(k).components();
-                comps.sort_by(|a, b| b.area.cmp(&a.area));
+                comps.sort_by_key(|c| std::cmp::Reverse(c.area));
                 let mut out = Vec::new();
                 for c in comps.iter().take(3) {
                     let b = [c.bbox[0].saturating_sub(k), c.bbox[1].saturating_sub(k), (c.bbox[2] + k).min(w), (c.bbox[3] + k).min(h)];

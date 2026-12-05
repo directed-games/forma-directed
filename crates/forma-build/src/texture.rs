@@ -15,7 +15,7 @@
 //! ([`Bake::glb`]), plus unlit previews ([`Bake::render`], [`Bake::sheet`]).
 use crate::mask::Mask;
 use crate::refs::{camera_axes, contact_sheet, Align, RefSet, RefView};
-use forma_core::export::{write_glb_nodes, GlbNode, GlbOptions};
+use forma_core::export_opts::{write_glb_nodes, GlbNode, GlbOptions};
 use forma_core::math::Vec3;
 use forma_core::uv::unwrap_lscm;
 use forma_core::view::{png_bytes, ViewImage};
@@ -413,7 +413,7 @@ impl RefSet {
                 let p = [m.verts[f.verts[0]], m.verts[f.verts[1]], m.verts[f.verts[2]]];
                 let n = (p[1] - p[0]).cross(p[2] - p[0]);
                 let len = n.len_sq().sqrt();
-                if !(len > 1e-14) {
+                if len.is_nan() || len <= 1e-14 {
                     continue;
                 }
                 area += len / 2.0;
@@ -568,6 +568,7 @@ impl RefSet {
 
 impl Bake {
     /// Unlit picture of the textured model through a window of the `right`/`up` plane.
+    #[expect(clippy::too_many_arguments, reason = "one camera window: two axes, their span, the image size and two colour options")]
     fn window(&self, right: Vec3, up: Vec3, span: [f64; 4], w: usize, h: usize, background: [u8; 3], by_source: bool) -> ViewImage {
         const SS: usize = 2;
         let (bw, bh) = (w * SS, h * SS);

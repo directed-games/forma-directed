@@ -83,21 +83,21 @@ fn yaw_and_pitch_place_the_camera_where_documented() {
     let is_blue = |p: [u8; 3]| p[2] > p[0] + 40;
 
     // Yaw 0, pitch 0: camera on -Y looking toward +Y, so +X is on the right of the image.
-    let front = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 0.0, ..base.clone() }).unwrap();
+    let front = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 0.0, ..base }).unwrap();
     assert!(is_red(px(&front, 90, 30)), "front right {:?}", px(&front, 90, 30));
     assert!(is_blue(px(&front, 30, 30)), "front left {:?}", px(&front, 30, 30));
 
     // Yaw 180: camera on +Y, so the boxes swap sides.
-    let back = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 180.0, pitch_deg: 0.0, ..base.clone() }).unwrap();
+    let back = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 180.0, pitch_deg: 0.0, ..base }).unwrap();
     assert!(is_blue(px(&back, 90, 30)), "back right {:?}", px(&back, 90, 30));
     assert!(is_red(px(&back, 30, 30)), "back left {:?}", px(&back, 30, 30));
 
     // Yaw 90: camera on -X looking toward +X; the blue box (nearer) hides the red one.
-    let side = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 90.0, pitch_deg: 0.0, ..base.clone() }).unwrap();
+    let side = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 90.0, pitch_deg: 0.0, ..base }).unwrap();
     assert!(is_blue(px(&side, 60, 30)), "side centre {:?}", px(&side, 60, 30));
 
     // Pitch 90: top down, +X still to the right.
-    let top = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 90.0, ..base.clone() }).unwrap();
+    let top = render_view(&[&red, &blue], &ViewOpts { yaw_deg: 0.0, pitch_deg: 90.0, ..base }).unwrap();
     assert!(is_red(px(&top, 90, 30)) && is_blue(px(&top, 30, 30)));
 
     // Yaw still turns a top-down or bottom-up view, and agrees with the view just off vertical.

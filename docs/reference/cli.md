@@ -1,6 +1,6 @@
 # CLI reference (forma and forma-3d)
 
-Forma ships two command-line executables backed by the same `forma-lang` and `forma-core` crates (`v0.4.4`):
+Forma ships two command-line executables backed by the same `forma-lang` and `forma-core` crates (`v0.4.5`):
 
 - `forma`: native Rust binary compiled from `crates/forma-cli/src/main.rs`.
 - `forma-3d` (alias `forma` inside the npm package): Node.js (`>=18.0.0`) WebAssembly wrapper at `bin/forma.mjs`.
@@ -10,11 +10,12 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | Subcommand | Native `forma` | WASM `forma-3d` | Description |
 | --- | --- | --- | --- |
 | `eval` | Yes | Yes | Evaluate a script from a file path or stdin (`-` or omitted), print observation, and optionally export mesh, PNG, or SVG. |
-| `render` | Yes | Yes | Evaluate a script and render a software PNG preview (`--out preview.png` required). |
-| `draw` | Yes | Yes | Evaluate a script and generate a 3-view orthographic SVG blueprint (`--out blueprint.svg` required). |
+| `lint` | Yes | Yes | Evaluate a script and run deterministic Layer A craftsmanship lint + pairwise assembly contact graph. |
+| `render` | Yes | Yes | Evaluate a script and render a software PNG preview (`--out preview.png` required; pass `--scene` for all parts). |
+| `draw` | Yes | Yes | Evaluate a script and generate a 3-view orthographic SVG blueprint (`--out blueprint.svg` required; pass `--scene` for all parts). |
 | `spec` | Yes | Yes | Print the compiled `Forma-Pipe` or `Forma-DSL` specification, a progressive `--topic` spec, or the `--gbnf` grammar. |
 | `mcp` | Separate binary (`forma-mcp`) | Yes (`forma-3d mcp` / `forma-3d-mcp`) | Start the stdio JSON-RPC 2.0 MCP server. |
-| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`forma 0.4.4`). |
+| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`forma 0.4.5`). |
 | `help` / `--help` / `-h` | Yes | Yes | Print usage summary. |
 
 ## `eval` options
@@ -25,8 +26,9 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `--unit`, `-u <m\|cm\|mm\|um\|in\|ft>` | `m` | Yes | Yes | Set initial scene model unit before evaluating script. |
 | `--strict` | Enabled | Yes | Yes | Enforce watertightness, zero non-manifold edges, finite vertices, and non-degenerate volume. |
 | `--no-strict` | Disabled | Yes | Yes | Disable strict invariant rejection and exit code `3`. |
+| `--critique` | Disabled | Yes | Yes | Append deterministic craftsmanship lint & assembly contact diagnostics. |
 | `--json` | Disabled | Yes | Yes | Print full `Observation` JSON to stdout instead of compact text. |
-| `--scene` | Disabled | Yes | Yes | Export/render/draw all named parts together (`.glb`, `.blend`, `.png`, `.svg`) instead of only the last assigned part. |
+| `--scene` | Disabled | Yes | Yes | Export/render/draw ALL named parts together (`.glb`/`.blend` nodes, multi-object `.obj`/`.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg`). Without `--scene`, only the last-modified part exports (a stderr `NOTE:` warns when `parts > 1`). |
 | `--pivot <origin\|center\|base>` | `origin` | Yes | Yes | Default glTF node origin for every part (`.glb`/`.blend`): geometry is written relative to the pivot and the node is translated to it, so world placement is unchanged. `base` is the bottom centre engines expect. A script `pivot(...)` statement or `part \| pivot(...)` overrides it. |
 | `--smooth <deg>` | Off | Yes | Yes | Default export auto-smooth angle for parts that never call `smooth()` / `flat()` (`0` = off). A script `smooth(...)` statement overrides it. |
 | `--out`, `-o <path>` | None | Yes | Yes | Export mesh (`.glb`, `.obj`, `.stl`, `.3mf`, `.step`, `.blend` via Blender bridge). |

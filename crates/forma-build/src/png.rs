@@ -141,7 +141,7 @@ fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
                         17 => (0, 3 + br.bits(3)? as usize),
                         _ => (0, 11 + br.bits(7)? as usize),
                     };
-                    lens.extend(std::iter::repeat(val).take(rep));
+                    lens.extend(std::iter::repeat_n(val, rep));
                 }
                 if lens.len() != hlit + hdist {
                     return Err("PNG: bad code lengths".into());
@@ -191,7 +191,9 @@ pub fn decode(bytes: &[u8]) -> Result<Image, String> {
     if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("not a PNG file".into());
     }
-    let (mut ihdr, mut plte, mut trns, mut idat): (Option<&[u8]>, &[u8], &[u8], Vec<u8>) = (None, &[], &[], Vec::new());
+    let mut ihdr: Option<&[u8]> = None;
+    let (mut plte, mut trns): (&[u8], &[u8]) = (&[], &[]);
+    let mut idat: Vec<u8> = Vec::new();
     let mut pos = 8;
     while pos + 8 <= bytes.len() {
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
@@ -231,7 +233,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, String> {
     if !depth_ok {
         return Err(format!("PNG: bit depth {depth} is not valid for colour type {ctype}"));
     }
-    let stride = (w * channels * depth + 7) / 8;
+    let stride = (w * channels * depth).div_ceil(8);
     let bpp = (channels * depth / 8).max(1);
     if idat.len() < 2 {
         return Err("PNG: no image data".into());

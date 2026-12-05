@@ -16,7 +16,7 @@ impl Tmp {
     fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!("forma_ref_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&p).expect("test setup");
         Tmp(p)
     }
 }
@@ -47,20 +47,20 @@ fn scene_of(src: &str) -> Scene {
 }
 
 fn meshes(s: &Scene) -> Vec<&PolyMesh> {
-    s.part_names().iter().map(|n| s.get_part(n).unwrap().as_ref()).collect::<Vec<_>>()
+    s.part_names().iter().map(|n| s.get_part(n).expect("test setup").as_ref()).collect::<Vec<_>>()
 }
 
 /// A picture of the scene taken by the real renderer, on a white background.
 fn photo(s: &Scene, yaw: f64, pitch: f64) -> Vec<u8> {
     let opts = ViewOpts { yaw_deg: yaw, pitch_deg: pitch, width: 360, height: 360, fit: 1.25, sky_color: [1.0, 1.0, 1.0], sky_strength: 3.0, shadows: false, ..Default::default() };
-    png_bytes(&render_view(&meshes(s), &opts).unwrap())
+    png_bytes(&render_view(&meshes(s), &opts).expect("test setup"))
 }
 
 /// Write the six standard reference views of `src` into `dir`.
 fn write_refs(dir: &Path, src: &str) {
     let s = scene_of(src);
     for (name, yaw, pitch) in STANDARD_VIEWS {
-        std::fs::write(dir.join(format!("{name}.png")), photo(&s, yaw, pitch)).unwrap();
+        std::fs::write(dir.join(format!("{name}.png")), photo(&s, yaw, pitch)).expect("test setup");
     }
 }
 
@@ -176,7 +176,7 @@ fn compare_scores_the_same_model_near_one_and_locates_what_differs() {
     assert_eq!((sheet.w, sheet.h), (470 * 3, 310 * 6));
     // Only shape counts: the same model ten times larger and moved away scores the same.
     let grow: String = ["body", "nose", "fin", "pod"].iter().map(|p| format!("{p} = {p} | scale(10, 10, 10) | move(50, -20, 7)\n")).collect();
-    let big = refs.compare(&meshes(&scene_of(&(subject(1.4, true) + &grow))), None).unwrap();
+    let big = refs.compare(&meshes(&scene_of(&format!("{}{grow}", subject(1.4, true)))), None).unwrap();
     assert!(big.sheet.is_none() && big.min_iou > 0.97, "{big:?}");
     assert!((big.model_size[1] - 75.0).abs() < 1e-6 && (big.model_size_scaled[1] - 7.5).abs() < 1e-6);
 

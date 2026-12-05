@@ -124,11 +124,10 @@ fn group_argument_errors_are_clear() {
 }
 
 #[test]
-fn a_user_def_named_group_still_wins() {
-    let (s, _) = run_strict("def group(a, b) = a | add(b)\ng = group(box(1, 1, 1), box(1, 1, 1) | move(0.5, 0, 0))\n");
-    let g = s.get_part("g").unwrap();
-    assert!(!g.assembly);
-    assert_eq!(s.observe(0.0, None).parts["g"].components, 1);
+fn group_is_a_built_in_name() {
+    // Upstream added group("path") as a built-in, so a user def can no longer take the name.
+    let e = err_strict("def group(a, b) = a | add(b)\n");
+    assert!(e.contains("cannot redefine built-in 'group'"), "{e}");
 }
 
 #[test]

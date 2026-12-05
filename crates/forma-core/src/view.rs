@@ -231,10 +231,9 @@ fn gather(meshes: &[&PolyMesh], default_smooth_deg: Option<f64>) -> (Vec<Tri>, V
         }
         mats.extend(m.materials.iter().map(view_mat));
         let n_mats = mats.len() - base_slot;
-        let normals = match m.smooth_angle_deg {
-            None => m.compute_corner_normals_with(default_smooth_deg, m.weighted_normals),
-            Some(_) => m.compute_corner_normals(),
-        };
+        let settings = crate::export_opts::ExportSettings { smooth_deg: default_smooth_deg, ..Default::default() };
+        let (angle, weighted) = crate::export_opts::effective_smoothing(m, &settings);
+        let normals = m.compute_corner_normals_with(angle, weighted);
         for (fi, f) in m.faces.iter().enumerate() {
             for [a, b, c] in m.triangulate_face_corners(fi) {
                 let corners = [a, b, c];

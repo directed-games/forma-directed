@@ -13,8 +13,8 @@ fn run_forma(args: &[&str], stdin_data: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn forma binary");
-    child.stdin.as_mut().unwrap().write_all(stdin_data.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.stdin.as_mut().expect("test setup").write_all(stdin_data.as_bytes()).expect("test setup");
+    let out = child.wait_with_output().expect("test setup");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -28,9 +28,9 @@ fn tmp_png(tag: &str) -> PathBuf {
 
 /// Width and height from a PNG's IHDR chunk.
 fn png_size(path: &PathBuf) -> (u32, u32) {
-    let b = std::fs::read(path).unwrap();
+    let b = std::fs::read(path).expect("test setup");
     assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n", "not a PNG");
-    (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap()))
+    (u32::from_be_bytes(b[16..20].try_into().expect("test setup")), u32::from_be_bytes(b[20..24].try_into().expect("test setup")))
 }
 
 #[test]

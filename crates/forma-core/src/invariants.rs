@@ -69,6 +69,12 @@ impl MeshInvariants {
             bb.include(v);
         }
 
+        let vol_origin = if bb.is_valid() && bb.center().is_finite() {
+            bb.center()
+        } else {
+            Vec3::ZERO
+        };
+
         // Single-pass half-edge collection, face area/tri count, and signed volume!
         let mut half_edges: Vec<(u32, u32, u32, i8)> = Vec::with_capacity(faces * 4);
         let mut corner_count: Vec<u32> = vec![0; verts];
@@ -96,15 +102,21 @@ impl MeshInvariants {
                     let v1 = mesh.verts[fv[1]];
                     let v2 = mesh.verts[fv[2]];
                     area_vec = (v1 - v0).cross(v2 - v0);
-                    vol6 += v0.dot(v1.cross(v2));
+                    let a = v0 - vol_origin;
+                    let b = v1 - vol_origin;
+                    let c = v2 - vol_origin;
+                    vol6 += a.dot(b.cross(c));
                 } else {
                     for k in 1..(n - 1) {
                         let e1 = mesh.verts[fv[k]] - v0;
                         let e2 = mesh.verts[fv[k + 1]] - v0;
-                        area_vec = area_vec + e1.cross(e2);
+                        area_vec += e1.cross(e2);
                     }
-                    for [a, b, c] in mesh.triangulate_face(fi) {
-                        vol6 += mesh.verts[a].dot(mesh.verts[b].cross(mesh.verts[c]));
+                    for [ia, ib, ic] in mesh.triangulate_face(fi) {
+                        let a = mesh.verts[ia] - vol_origin;
+                        let b = mesh.verts[ib] - vol_origin;
+                        let c = mesh.verts[ic] - vol_origin;
+                        vol6 += a.dot(b.cross(c));
                     }
                 }
                 let f_area = 0.5 * area_vec.len();
@@ -398,5 +410,208 @@ impl MeshInvariants {
             s.push_str(&format!("\n  tags: {}", tag_str.join(" ")));
         }
         s
+    }
+}
+
+/// Severity of a deterministic Layer A craftsmanship lint finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LintSeverity {
+    Warn,
+    Info,
+}
+
+impl LintSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "WARN",
+            Self::Info => "INFO",
+        }
+    }
+}
+
+/// Configuration for deterministic Layer A craftsmanship lint (`forma lint` / `--critique`).
+/// Defaults use Colab Track D 0%-FPR calibrated thresholds against canonical clean CAD solids.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct LintOptions {
+    /// Minimum `(2 * vol / area) / bbox_diag` ratio before flagging paper-thin walls (default `0.005`).
+    pub wall_proxy_min: f64,
+    /// Maximum `max_dim / min_dim` ratio before flagging needle/sheet aspect ratios (default `20.0`).
+    pub aspect_max: f64,
+    /// Maximum `degenerate_faces / faces` ratio before flagging sliver faces (default `0.005`).
+    pub degen_ratio_max: f64,
+    /// Scale-relative grazing gap ceiling `0 < clearance < grazing_ratio * pair_diag` (default `5e-4`).
+    pub grazing_ratio: f64,
+    /// Opt-in advisory lint for raw un-beveled single 6-face boxes (default `false` in `--critique`, `true` when requested).
+    pub include_raw_box: bool,
+}
+
+impl Default for LintOptions {
+    fn default() -> Self {
+        Self {
+            wall_proxy_min: 0.005,
+            aspect_max: 20.0,
+            degen_ratio_max: 0.005,
+            grazing_ratio: 5e-4,
+            include_raw_box: false,
+        }
+    }
+}
+
+/// A single deterministic craftsmanship lint finding.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LintFinding {
+    pub severity: LintSeverity,
+    pub code: String,
+    pub part: String,
+    pub message: String,
+}
+
+/// Deterministic Layer A geometric critique & pairwise assembly contact report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LintReport {
+    pub clean: bool,
+    pub findings: Vec<LintFinding>,
+    pub contacts: Vec<crate::spatial::PartContact>,
+}
+
+impl LintReport {
+    /// Compact critique string for `--critique` / `eval` output: returns `None` (0 tokens!) when clean.
+    pub fn critique_text(&self) -> Option<String> {
+        if self.findings.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(self.findings.len());
+        for f in &self.findings {
+            lines.push(format!(
+                "lint[{}|{}]: {}: {}",
+                f.severity.as_str(),
+                f.code,
+                f.part,
+                f.message
+            ));
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// Full formatted report for explicit `forma lint` / MCP `inspect(lint=true)` calls.
+    pub fn full_text(&self) -> String {
+        let mut lines = Vec::new();
+        if self.findings.is_empty() {
+            lines.push("OK lint: 0 findings".to_string());
+        } else {
+            lines.push(format!("LINT: {} finding(s)", self.findings.len()));
+            for f in &self.findings {
+                lines.push(format!(
+                    "- [{}|{}] {}: {}",
+                    f.severity.as_str(),
+                    f.code,
+                    f.part,
+                    f.message
+                ));
+            }
+        }
+        if !self.contacts.is_empty() {
+            let summary: Vec<String> = self
+                .contacts
+                .iter()
+                .map(|c| {
+                    if c.min_distance > 0.0 {
+                        format!("{}<->{}={}({:.4})", c.a, c.b, c.kind.as_str(), c.min_distance)
+                    } else {
+                        format!("{}<->{}={}", c.a, c.b, c.kind.as_str())
+                    }
+                })
+                .collect();
+            lines.push(format!("contacts: {}", summary.join(", ")));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Evaluate per-part deterministic craftsmanship checks (zero ML weights, <1 ms).
+pub fn lint_part_invariants(
+    name: &str,
+    inv: &MeshInvariants,
+    total_parts: usize,
+    opts: LintOptions,
+    out: &mut Vec<LintFinding>,
+) {
+    if !inv.is_valid_solid() {
+        out.push(LintFinding {
+            severity: LintSeverity::Warn,
+            code: "INVALID_SOLID".into(),
+            part: name.into(),
+            message: format!(
+                "non-manifold/open solid (WT={} CW={} NM={} B={})",
+                inv.watertight, inv.consistent_winding, inv.non_manifold_edges, inv.boundary_edges
+            ),
+        });
+        return;
+    }
+    if inv.components > 1 {
+        out.push(LintFinding {
+            severity: LintSeverity::Warn,
+            code: "FLOATING_SHELL".into(),
+            part: name.into(),
+            message: format!(
+                "{} disconnected shells in one part (overlap/union or split into named parts)",
+                inv.components
+            ),
+        });
+    }
+    let degen_ratio = inv.degenerate_faces as f64 / inv.faces.max(1) as f64;
+    if degen_ratio > opts.degen_ratio_max {
+        out.push(LintFinding {
+            severity: LintSeverity::Warn,
+            code: "DEGENERATE_FACES".into(),
+            part: name.into(),
+            message: format!(
+                "{}/{} micro-sliver faces ({:.2}% > {:.2}%)",
+                inv.degenerate_faces,
+                inv.faces,
+                degen_ratio * 100.0,
+                opts.degen_ratio_max * 100.0
+            ),
+        });
+    }
+    let mut dims = inv.size;
+    dims.sort_by(|a, b| a.total_cmp(b));
+    let diag = (dims[0] * dims[0] + dims[1] * dims[1] + dims[2] * dims[2]).sqrt();
+    if diag > 1e-12 && inv.surface_area > 1e-18 {
+        let wall_proxy = (2.0 * inv.volume / inv.surface_area) / diag;
+        if wall_proxy < opts.wall_proxy_min {
+            out.push(LintFinding {
+                severity: LintSeverity::Warn,
+                code: "THIN_WALL".into(),
+                part: name.into(),
+                message: format!(
+                    "paper-thin geometry (wall_proxy={wall_proxy:.4} < {:.4})",
+                    opts.wall_proxy_min
+                ),
+            });
+        }
+    }
+    if dims[0] > 1e-12 {
+        let aspect = dims[2] / dims[0];
+        if aspect > opts.aspect_max {
+            out.push(LintFinding {
+                severity: LintSeverity::Warn,
+                code: "EXTREME_ASPECT".into(),
+                part: name.into(),
+                message: format!(
+                    "extreme aspect ratio ({aspect:.1}:1 > {:.1}:1)",
+                    opts.aspect_max
+                ),
+            });
+        }
+    }
+    if opts.include_raw_box && total_parts == 1 && inv.faces == 6 && inv.verts == 8 {
+        out.push(LintFinding {
+            severity: LintSeverity::Info,
+            code: "RAW_BOX".into(),
+            part: name.into(),
+            message: "un-beveled raw 6-face CAD box (consider bevel() or feature detail)".into(),
+        });
     }
 }

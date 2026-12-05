@@ -97,7 +97,15 @@ section(flange, 0.0)
   assert.ok((await getEdgeSpecTopic("deform", { wasm: wasmModule })).includes("solidify"));
 
   const es = edgeEngine1.createSession();
-  es.eval("a = box(1,1,1)\nb = cyl(0.3, 2, z0=1)", { strict: true });
+  es.eval("a = box(1,1,1, z0=0)\nb = cyl(0.3, 2, z0=1)", { strict: true });
+  const cleanLint = es.lint();
+  assert.equal(cleanLint.clean, true, `expected clean lint, got ${JSON.stringify(cleanLint)}`);
+  assert.equal(cleanLint.contacts.length, 1);
+  assert.equal(cleanLint.contacts[0].kind, "FlushContact");
+  es.eval("clash = box(1,1,1, at=(0.2,0,0.5))", { strict: true });
+  const badLint = es.lint();
+  assert.equal(badLint.clean, false);
+  assert.ok(badLint.findings.some((f) => f.code === "PART_INTERSECTION"), JSON.stringify(badLint));
   const sceneGlb = es.exportSceneBytes();
   assert.ok(sceneGlb instanceof Uint8Array && sceneGlb.length > 200, "edge exportSceneBytes non-empty");
   es.free();
@@ -157,6 +165,52 @@ section(flange, 0.0)
   assert.ok(mmOut.includes("unit=mm"), mmOut);
   const mmSvgText = readFileSync(mmSvg, "utf-8");
   assert.ok(mmSvgText.includes("100.000 mm") && mmSvgText.includes("mm^3"), "SVG labels reflect --unit mm");
+
+  // Multi-part CLI --scene parity (.glb/.obj/.3mf/.stl/.step + --render --view iso + --draw) and single-part NOTE
+  const multiCode = `
+    base = box(3, 3, 0.4, z0=0) | mat("wood", color=(0.25, 0.16, 0.10))
+    steam = sphere(0.5, at=(0, 0, 1.2)) | mat("steam", color=(1, 1, 1), alpha=0.3, double_sided=true)
+  `;
+  const noSceneGlb = join(tmp, "no-scene.glb");
+  const noSceneRun = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "eval", "--out", noSceneGlb], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stderr.on("data", (d) => (err += d.toString()));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out, err }));
+    child.stdin.write(multiCode);
+    child.stdin.end();
+  });
+  assert.equal(noSceneRun.code, 0, noSceneRun.err);
+  assert.ok(noSceneRun.err.includes("--scene"), `expected --scene hint on stderr, got: ${noSceneRun.err}`);
+
+  const multiSceneObj = join(tmp, "multi-scene.obj");
+  const multiScene3mf = join(tmp, "multi-scene.3mf");
+  const multiSceneStl = join(tmp, "multi-scene.stl");
+  const multiSceneStep = join(tmp, "multi-scene.step");
+  const multiSceneIsoPng = join(tmp, "multi-scene-iso.png");
+  const multiSceneSvg = join(tmp, "multi-scene.svg");
+  execFileSync(
+    process.execPath,
+    [cli, "eval", "--scene", "--out", multiSceneObj, "--render", multiSceneIsoPng, "--view", "iso", "--draw", multiSceneSvg],
+    { input: multiCode, encoding: "utf-8" }
+  );
+  const sceneObjText = readFileSync(multiSceneObj, "utf-8");
+  assert.ok(sceneObjText.includes("o base") && sceneObjText.includes("o steam"), "CLI --scene .obj exports all parts");
+  assert.ok(statSync(multiSceneIsoPng).size > 500 && statSync(multiSceneSvg).size > 500);
+  for (const p of [multiScene3mf, multiSceneStl, multiSceneStep]) {
+    execFileSync(process.execPath, [cli, "eval", "--scene", "--out", p], {
+      input: multiCode,
+      encoding: "utf-8",
+    });
+    assert.ok(statSync(p).size > 200, `CLI --scene export empty: ${p}`);
+  }
+  const helpText = execFileSync(process.execPath, [cli, "--help"], { encoding: "utf-8" });
+  assert.ok(helpText.includes("KEY OPTIONS:") && helpText.includes("--scene"), "CLI --help explains --scene");
 
   // Unknown CLI flags exit with status 2 (usage error)
   let badFlagCode = 0;
@@ -221,10 +275,20 @@ section(flange, 0.0)
   assert.equal(topViewBytes[1], 0x50);
   console.log("PASS 3/5: CLI bin/forma.mjs (eval --strict, --unit mm, --scene, --view, exit codes, .glb/.png/.svg)");
 
-  // 3. Test every recipe inside SKILL.md via npm WASM CLI
+  // 3. Test every recipe inside SKILL.md via npm WASM CLI + verify packaged docs/llms.txt links (#102, #103)
   const skillMd = readFileSync(join(ROOT, "SKILL.md"), "utf-8");
   const recipes = [...skillMd.matchAll(/```forma\r?\n([\s\S]*?)\r?\n```/g)].map((m) => m[1]);
-  assert.ok(recipes.length >= 4, "SKILL.md has >=4 recipes");
+  assert.equal(recipes.length, 5, "SKILL.md has 5 recipes");
+  const docsReadme = readFileSync(join(ROOT, "docs", "README.md"), "utf-8");
+  assert.ok(docsReadme.includes("five smoke-tested `Forma-Pipe` recipes"), "docs/README.md recipe count matches SKILL.md");
+  const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8"));
+  assert.ok(pkgJson.files.includes("docs/"), "package.json files must include docs/ so llms.txt links resolve");
+  const llmsTxt = readFileSync(join(ROOT, "llms.txt"), "utf-8");
+  const docsLinks = [...llmsTxt.matchAll(/\]\((docs\/[^)]+)\)/g)].map((m) => m[1]);
+  assert.ok(docsLinks.length >= 6, "llms.txt links docs/ pages");
+  for (const rel of docsLinks) {
+    assert.ok(statSync(join(ROOT, rel)).isFile(), `llms.txt link target missing: ${rel}`);
+  }
   for (let i = 0; i < recipes.length; i++) {
     const out = execFileSync(process.execPath, [cli, "eval", "--strict"], {
       input: recipes[i],
@@ -234,22 +298,44 @@ section(flange, 0.0)
   }
   console.log(`PASS 4/5: SKILL.md (${recipes.length}/${recipes.length} recipes verified on WASM CLI)`);
 
-  // 4. MCP stdio server bin/forma-mcp.mjs
+  // 4. MCP stdio server bin/forma-mcp.mjs (full native parity: fused eval+out, batch paths[], view, inspect(part), delta-first, staleness, --log)
   const mcpGlb = join(tmp, "mcp.glb");
   const mcpSceneGlb = join(tmp, "mcp-scene.glb");
-  const mcpPng = join(tmp, "mcp.png");
+  const mcpPng = join(tmp, "nested", "mcp.png");
+  const mcpIsoPng = join(tmp, "mcp-iso.png");
+  const mcpSvg = join(tmp, "mcp-scene.svg");
+  const mcpLog = join(tmp, "mcp-session.jsonl");
   const requests = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
     { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "eval", arguments: { code: "p = box(2,2,1) | bevel(vertical, 0.2)", strict: true } } },
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "eval",
+        arguments: {
+          code: "p0 = box(2,2,1) | bevel(vertical, 0.2)\np1 = box(1,1,1, at=(4,0,0))\np2 = cyl(0.5, 1, at=(8,0,0))",
+          strict: true,
+          out: [mcpIsoPng, mcpSceneGlb, mcpSvg],
+          scene: true,
+          size: 128,
+          view: "iso",
+        },
+      },
+    },
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "inspect", arguments: { topic: "deform" } } },
-    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "tx", arguments: { action: "checkpoint", tag: "base" } } },
-    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "export", arguments: { path: mcpGlb } } },
-    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "export", arguments: { path: mcpSceneGlb, scene: true } } },
-    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { path: mcpPng, size: 256 } } },
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "inspect", arguments: { part: "p2" } } },
+    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "tx", arguments: { action: "checkpoint", tag: "base" } } },
+    { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "eval", arguments: { code: "p1 = p1 | bevel(vertical, 0.1)", strict: true } } },
+    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "export", arguments: { paths: [mcpGlb, mcpPng], size: 256, view: "front" } } },
+    { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "inspect", arguments: { lint: true } } },
+    { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "eval", arguments: { code: "clash = box(2,2,2, at=(0.5,0,0))" } } },
+    { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "eval", arguments: { code: "bad = box(1,1,1) | solidify()" } } },
+    { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "eval", arguments: { code: "extra = box(1,1,1, at=(12,0,0))", out: [join(tmp, "bad.xyz")], scene: true } } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs")], {
+    const child = spawn(process.execPath, [join(ROOT, "bin", "forma-mcp.mjs"), "--log", mcpLog], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -265,24 +351,59 @@ section(flange, 0.0)
     child.stdin.end();
   });
 
-  assert.equal(mcpResponses.length, 8);
+  assert.equal(mcpResponses.length, 12);
   assert.equal(mcpResponses[1].result.tools.length, 4);
-  for (let i = 2; i < mcpResponses.length; i++) {
+  assert.equal(mcpResponses[1].result.tools[0].inputSchema.properties.part.type, "string");
+  for (let i = 2; i <= 9; i++) {
     assert.equal(
       mcpResponses[i].result.isError,
       false,
       `MCP tool call ${i} unexpectedly errored: ${JSON.stringify(mcpResponses[i])}`
     );
   }
+  // Fused eval + out[] returned text + inline iso PNG (and 0 lint tokens on clean scene)
   assert.ok(mcpResponses[2].result.content[0].text.includes("WT=ok"));
+  assert.ok(!mcpResponses[2].result.content[0].text.includes("lint["));
+  assert.ok(mcpResponses[2].result.content[0].text.includes("scene iso preview"));
+  assert.equal(mcpResponses[2].result.content.length, 2);
+  assert.equal(mcpResponses[2].result.content[1].type, "image");
   assert.ok(mcpResponses[3].result.content[0].text.includes("solidify"));
+  // Single-part drill-down omits p0/p1, reports sync status, and includes compiled CAD features
+  const partText = mcpResponses[4].result.content[0].text;
+  assert.ok(partText.includes("- p2:") && !partText.includes("- p0:") && partText.includes("sync: rev=r1"), partText);
+  assert.ok(partText.includes("features(p2):") && partText.includes("boss axis=+z r=0.500") && partText.includes("wall_p01="), partText);
+  // Delta-first incremental eval collapses unchanged p0, p2 and reports stale render/export
+  const incText = mcpResponses[6].result.content[0].text;
+  assert.ok(incText.includes("unchanged(2): p0, p2 (all WT=ok)"), incText);
+  assert.ok(incText.includes("sync: rev=r2 render=r1(stale) export=r1(stale)"), incText);
+  // Batched export(paths[]) auto-creates nested dirs, returns inline front PNG, and warns about single-part multi-part export
   const pngContent = mcpResponses[7].result.content;
   assert.equal(pngContent.length, 2, "PNG export must return text + inline MCP image block");
+  assert.ok(pngContent[0].text.includes("NOTE: exported last part 'p1' only (parts=3); pass scene=true for all parts"), pngContent[0].text);
   assert.equal(pngContent[1].type, "image");
   assert.equal(pngContent[1].mimeType, "image/png");
   assert.ok(Buffer.from(pngContent[1].data, "base64").subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])));
-  assert.ok(statSync(mcpGlb).size > 200 && statSync(mcpSceneGlb).size > 200 && statSync(mcpPng).size > 1000);
-  console.log("PASS 5/5: MCP stdio server bin/forma-mcp.mjs (4 tools + inspect(topic) + scene/glb/png inline image)");
+  assert.ok(statSync(mcpGlb).size > 200 && statSync(mcpSceneGlb).size > 200 && statSync(mcpPng).size > 1000 && statSync(mcpIsoPng).size > 1000 && statSync(mcpSvg).size > 500);
+  // Verify MCP inspect({ lint: true }) reports clean lint
+  const lintText = mcpResponses[8].result.content[0].text;
+  assert.ok(lintText.includes("OK lint: 0 findings"), lintText);
+  // Verify auto-critique piggybacks onto MCP eval when an intersection is introduced
+  const clashText = mcpResponses[9].result.content[0].text;
+  assert.ok(clashText.includes("lint[WARN|PART_INTERSECTION]"), clashText);
+  // Verify progressive-topic op error includes inline usage hint
+  assert.equal(mcpResponses[10].result.isError, true);
+  assert.ok(mcpResponses[10].result.content[0].text.includes("(usage: solidify(t, offset=-1.0, open_top=false))"), mcpResponses[10].result.content[0].text);
+  // Verify partial eval(out=[...]) export failure preserves obs.text and reports committed revision
+  assert.equal(mcpResponses[11].result.isError, true);
+  const partialText = mcpResponses[11].result.content[0].text;
+  assert.ok(partialText.includes("- extra:") && partialText.includes("failed after eval succeeded (scene at r"), partialText);
+  // Verify JSONL session journal
+  const journal = readFileSync(mcpLog, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(journal.length, 10);
+  assert.equal(journal[0].rec, "r1");
+  assert.equal(journal[4].stale_render, true);
+  assert.equal(journal[5].stale_render, false);
+  console.log("PASS 5/5: MCP stdio server bin/forma-mcp.mjs (fused eval+out, auto-lint, inline hints, batch paths[], view, inspect(part+features), delta-first, staleness, --log)");
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

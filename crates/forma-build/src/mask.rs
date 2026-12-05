@@ -104,7 +104,7 @@ impl Mask {
                 *r = run;
             }
             for i in 0..n {
-                out(i, i >= k && i + k < n && runs[i + k] >= 2 * k + 1);
+                out(i, i >= k && i + k < n && runs[i + k] > 2 * k);
             }
         };
         let mut horiz = Mask::new(w, h);
