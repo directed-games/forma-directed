@@ -716,6 +716,7 @@ remeshed = _body | add(_tail) | remesh(voxel_size={vs})
     }
 }
 
+#[test]
 fn mat_and_color_honor_face_selectors_and_survive_bevel() {
     // Issue #172: mat(..., faces=sides) and mat(..., faces=all), plus color(..., faces=sides)
     let script = r#"

@@ -659,6 +659,7 @@ fn bevel_preserves_per_face_materials_across_all_paths() {
     }
 }
 
+#[test]
 fn remeshing_a_distant_box_preserves_its_volume_and_winding() {
     let mut mesh = make_box(1.0, 1.0, 1.0, 0);
     let reference = forma_core::remesh::remesh_voxel(&mesh, 0.15, 1).unwrap();

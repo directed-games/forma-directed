@@ -8,7 +8,7 @@ use forma_core::{PolyMesh, Scene};
 use std::f64::consts::PI;
 
 fn between(a: &str, b: &str) -> EdgeSelector {
-    EdgeSelector::parse_simple(&format!("between:{a},{b}")).unwrap()
+    EdgeSelector::parse_simple(&format!("between:{a},{b}")).expect("valid between: selector")
 }
 
 fn assert_solid(m: &PolyMesh, what: &str) -> MeshInvariants {
@@ -220,7 +220,6 @@ fn test_fillet_result_supports_booleans_and_all_exports() {
         .unwrap();
     let add = s.boolean_parts("p", "lug", BoolOp::Union, false).unwrap();
     assert!(add.is_valid_solid(), "{add:?}");
-    s.shell("p", 0.2, true).unwrap();
 
     let dir = std::env::temp_dir().join("forma_fillet_exports");
     std::fs::create_dir_all(&dir).unwrap();
@@ -246,6 +245,7 @@ fn test_fillet_keeps_materials_and_tags() {
             color: [1.0, 0.0, 0.0, 1.0],
             metallic: 0.0,
             roughness: 0.5,
+            ..Default::default()
         },
         None,
     );

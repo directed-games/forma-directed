@@ -724,6 +724,7 @@ fn issue_190_edge_touching_union_is_exact() {
     assert!(!forma_core::boolean::has_overlapping_components(&u), "touching is not overlapping");
 }
 
+#[test]
 fn issue_184_hole_bridge_never_runs_through_its_own_hole() {
     // The closest outer vertex (-1, 5) is straight left of the diamond, so a bridge to it would
     // cross the hole itself.
@@ -749,6 +750,7 @@ fn issue_190_vertex_touching_union_is_watertight() {
     assert!((inv.volume - 12.5).abs() < 1e-12, "{}", inv.volume);
 }
 
+#[test]
 fn second_hole_bridges_into_the_correct_copy_of_a_shared_vertex() {
     // Both holes bridge to the same outer vertex; the second must enter the copy that faces it.
     assert_plate(
@@ -843,6 +845,7 @@ fn issue_183_concave_quad_splits_along_its_inner_diagonal() {
     assert!((area - 4.0).abs() < 1e-12, "covers the quad exactly once: {area}");
 }
 
+#[test]
 fn seeded_plates_with_many_holes_stay_watertight() {
     // Deterministic LCG so the cases are identical on every run.
     let mut state: u64 = 0x5EED_F0F0;

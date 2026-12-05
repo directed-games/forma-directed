@@ -4,8 +4,8 @@ use forma_lang::{eval_script, Dialect};
 
 fn part(src: &str, name: &str) -> (Scene, PolyMesh) {
     let mut s = Scene::new();
-    eval_script(&mut s, Dialect::Pipe, src).unwrap();
-    let m = (**s.get_part(name).unwrap()).clone();
+    eval_script(&mut s, Dialect::Pipe, src).expect("script evaluates");
+    let m = (**s.get_part(name).expect("part exists")).clone();
     (s, m)
 }
 
