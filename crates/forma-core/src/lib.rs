@@ -27,6 +27,7 @@ pub mod primitives;
 pub mod remesh;
 pub mod render;
 pub mod scene;
+pub mod seam_fillet;
 pub mod selector;
 pub mod spatial;
 pub mod units;
