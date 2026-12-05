@@ -658,3 +658,18 @@ fn bevel_preserves_per_face_materials_across_all_paths() {
         );
     }
 }
+
+fn remeshing_a_distant_box_preserves_its_volume_and_winding() {
+    let mut mesh = make_box(1.0, 1.0, 1.0, 0);
+    let reference = forma_core::remesh::remesh_voxel(&mesh, 0.15, 1).unwrap();
+    mesh.translate(Vec3::splat(1e6));
+    let translated = forma_core::remesh::remesh_voxel(&mesh, 0.15, 1).unwrap();
+    let reference_volume = forma_core::MeshInvariants::compute(&reference).signed_volume;
+    let translated_volume = forma_core::MeshInvariants::compute(&translated).signed_volume;
+    assert!((translated_volume - reference_volume).abs() < 1e-6, "{translated_volume} vs {reference_volume}");
+
+    mesh.translate(Vec3::splat(1e8));
+    assert!((mesh.signed_volume() - 1.0).abs() < 1e-9);
+    mesh.flip_winding();
+    assert!((mesh.signed_volume() + 1.0).abs() < 1e-9);
+}
