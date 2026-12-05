@@ -2,6 +2,11 @@
 
 **A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, WASM, and MCP server.**
 
+> **This is `forma-directed`, the [Directed Games](https://github.com/directed-games) build of [Forma](https://github.com/wrong-nebula/forma).**
+> It follows upstream `main` and adds work aimed at one goal: models built from reference images that hold up when seen close.
+> [What this build changes](#what-this-build-changes) lists every difference. The rest of this README is upstream's text and
+> describes upstream Forma; sizes and token counts for this build are in that section.
+
 <p align="center">
   <img src="assets/readme_hero.png" alt="Forma — Pure-Rust Rewrite of Headless Blender for AI Agents" width="100%" />
 </p>
@@ -18,6 +23,80 @@ Forma replaces headless Blender's 3D mesh modeling, boolean, and studio-preview 
 | **MCP Tool Schema Budget** | — | **900 `o200k` tokens** (4 tools, Native = WASM) | Fused 1-turn `eval+out[]` |
 
 ---
+
+## What this build changes
+
+Upstream Forma lives at **[wrong-nebula/forma](https://github.com/wrong-nebula/forma)**. This repository is that code, merged through upstream commit
+`fe9e288` ([#233](https://github.com/wrong-nebula/forma/pull/233)), plus the three groups of changes below. It keeps upstream's licence (GPL-3.0) and
+package names. Nothing here is published to npm or as a release: build it from source (`cargo build --release`).
+
+### 1. Our additions
+
+The first four rows are also offered upstream as pull requests.
+
+| Area | What it adds | Upstream PR |
+|---|---|---|
+| Language | Macros as pipe steps, logic operators, lazy `if`, list operations, math helpers, `about=` pivots for rotate and scale | [#218](https://github.com/wrong-nebula/forma/pull/218) |
+| Export | glTF node pivots (`pivot(...)`, `--pivot`), a scene-wide smoothing default (`--smooth`), and provenance `extras` on every node (validity, size, pivot) | [#219](https://github.com/wrong-nebula/forma/pull/219) |
+| `forma-build` | Opt-in crate: builds every asset in a JSON manifest and fails the build when one misses its QA limits | [#220](https://github.com/wrong-nebula/forma/pull/220) |
+| `forma-ref` | Opt-in tool that gives each reference image (`front.png`, `top.png`, ...) a fixed camera: `measure` solves proportions across the views, `outline` and `hull` turn silhouettes into a starting solid, `compare` scores a script against every view | [#221](https://github.com/wrong-nebula/forma/pull/221) |
+| `forma-ref texture` | Projects the reference images onto the model as a base-colour texture and reports which texels were copied and which were filled in | not offered |
+| Assemblies | `group(a, b, ...)`: one part from closed solids that touch or overlap, with no boolean; strict mode accepts it. Adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37) | not offered |
+| Lofts | `loft(sections, smooth=true)`: the wall curves through every section. Adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37) | not offered |
+| Free camera | `forma render --yaw --pitch --camera ortho|persp --target --distance` with metallic/roughness shading, sun, sky and shadows; fixed framing so two runs compare pixel for pixel. Adapted from upstream [#33](https://github.com/wrong-nebula/forma/pull/33) | not offered |
+
+### 2. Open upstream pull requests merged here
+
+These are other contributors' pull requests that upstream has not merged yet. Each one is a separate merge commit
+that keeps the author's commits. They were chosen because they change the geometry or the exported file, not the workflow.
+
+| Effect on models | Upstream PRs |
+|---|---|
+| Exact booleans for solids that touch along a face, edge or vertex | [#200](https://github.com/wrong-nebula/forma/pull/200) |
+| Correct triangulation of concave quads and of faces with holes | [#203](https://github.com/wrong-nebula/forma/pull/203), [#198](https://github.com/wrong-nebula/forma/pull/198) |
+| Remesh volume stays correct far from the origin | [#155](https://github.com/wrong-nebula/forma/pull/155) |
+| OBJ and 3MF keep full coordinate precision | [#51](https://github.com/wrong-nebula/forma/pull/51) |
+| `fillet(edges, r, segs)`: constant-radius rounds on edges between planar faces | [#16](https://github.com/wrong-nebula/forma/pull/16) |
+| `add(b, fillet=r)`, `cut(b, fillet=r)`: a rounded blend along the seam where two solids meet (ported, see below) | [#21](https://github.com/wrong-nebula/forma/pull/21) |
+| `vcolor(...)`: baked vertex colours written as glTF `COLOR_0` | [#213](https://github.com/wrong-nebula/forma/pull/213) |
+| `box_uv(tile=)`: world-scale box-projected UVs for tiling materials | [#134](https://github.com/wrong-nebula/forma/pull/134) |
+| Face selectors in `mat` and `color`; materials survive every bevel path | [#174](https://github.com/wrong-nebula/forma/pull/174) |
+| Wall-thickness probes start on the face, so concave caps measure correctly | [#206](https://github.com/wrong-nebula/forma/pull/206) |
+| Input that used to be accepted and silently produce the wrong shape is now an error: duplicate loft elevations, non-finite numbers, unknown or empty axes, extra deform arguments, duplicate keyword arguments, a second statement on one line | [#74](https://github.com/wrong-nebula/forma/pull/74), [#44](https://github.com/wrong-nebula/forma/pull/44), [#60](https://github.com/wrong-nebula/forma/pull/60), [#61](https://github.com/wrong-nebula/forma/pull/61), [#62](https://github.com/wrong-nebula/forma/pull/62), [#72](https://github.com/wrong-nebula/forma/pull/72), [#182](https://github.com/wrong-nebula/forma/pull/182) |
+
+Changes made while merging them:
+
+- [#21](https://github.com/wrong-nebula/forma/pull/21) is ported into `seam_fillet.rs`, because [#16](https://github.com/wrong-nebula/forma/pull/16) adds a file with the same name.
+- The corner-patch material code from [#174](https://github.com/wrong-nebula/forma/pull/174) is adapted to upstream's rewritten bevel.
+- One test from [#182](https://github.com/wrong-nebula/forma/pull/182) is rewritten: `x[2]` after a value is list indexing in this build.
+- A `shell()` step is removed from a [#16](https://github.com/wrong-nebula/forma/pull/16) test: upstream's current `shell` rejects that solid with or without the fillet.
+
+### 3. Fixes that exist only here
+
+- `bevel` on edges that do not connect to another selected edge (for example `bevel("vertical", w)` on a stepped union)
+  returned the input unchanged with no warning on upstream `main`. Here it is an error that points to
+  `fillet(edges, r, segs=1)`.
+- A single part exported to `.glb` keeps its name ([#233](https://github.com/wrong-nebula/forma/pull/233)) and still honours export pivots, smoothing and provenance.
+
+### What it costs
+
+Upstream keeps the core small on purpose. This build trades some of that for the features above.
+Measured on Windows x64, release build, against upstream `fe9e288`:
+
+| | Upstream | This build |
+|---|---:|---:|
+| `forma.exe` | 3,279,872 bytes | 3,655,680 bytes (+11%) |
+| `forma-mcp.exe` | 3,348,992 bytes | 3,661,312 bytes (+9%) |
+| `wasm/forma.wasm` as committed | 1,306,138 bytes | 1,423,602 bytes (built without `wasm-opt`) |
+| MCP tool schema, 4 tools, `o200k` tokens | 1,106 | 1,141 |
+| Dependencies of the core crates | unchanged | unchanged |
+
+### Known limits
+
+- `fillet` needs planar faces and corners where at most three edges meet, all convex or all concave. It returns an error
+  on anything else; it does not clamp.
+- A seam blend (`fillet=` on a boolean) needs one simple closed seam. Blend one joint at a time and lower the radius on an error.
+- Insetting a bevelled solid by intersecting shifted copies still fails at most depths. The engine has no true offset operation.
 
 ## Features
 
