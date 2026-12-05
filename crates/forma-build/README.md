@@ -83,6 +83,7 @@ forma-ref measure refs/ --longest 10          # proportions, and whether the vie
 forma-ref outline refs/ --view top --longest 10
 forma-ref hull    refs/ --longest 10 --out hull.forma
 forma-ref compare refs/ ship.forma --longest 10 --out review/ --min-iou 0.9
+forma-ref texture refs/ ship.forma --longest 10 --out textured/   # paint the references onto the model
 ```
 
 ## Reference set
@@ -147,9 +148,50 @@ interlaced).
   makes any view below `F` exit 1. A `HINT` line appears when the reference would match much
   better mirrored or turned, which means an image, its camera, or the model is the wrong way
   round. `--json` prints the full report.
+- **`texture`** evaluates a script and paints the reference pictures onto the model. Every part
+  is unwrapped and gets its own texture (`--size N` for the largest part, default 2048; smaller
+  parts get less). Each texel takes its colour from the view that faces it best *and* sees it:
+  a surface hidden behind another part never takes that part's picture. Views that face a
+  surface nearly equally are blended. What no view colours is made up: in plain sight but
+  without a pixel to trust (beside an outline, at a grazing angle) it takes its neighbours'
+  colour, a recess (an intake, the gap behind a mounted part) goes dark, the hidden face of a
+  thin part (a fin, a pod wall) takes the picture of its other face, the rest takes its
+  neighbours' colour or the part's mean. `--out DIR` (required) receives `model.glb` (textures
+  embedded, the part's other material values kept; `--unlit` marks the materials
+  `KHR_materials_unlit`, since the pictures already contain their lighting), `textured.png`
+  (each reference beside the textured model from the same camera), `turn.png` (four corner
+  views) and `sources.png` (the same four views coloured by where each colour came from: greens
+  and blues are copied from a reference; yellow, orange, pink, red and black are made up). It
+  prints how much of each part's surface came straight from a reference, and the share of every
+  source.
+
+  The pictures are projected, so the model has to be where the pictures say:
+
+  - Fuse parts that touch into one solid (`a | add(b)`), not a `group()`. Fused parts share a
+    real edge where they meet; grouped ones bury faces inside each other, which wastes texture
+    and leaves the border between two pictures to a per-pixel depth test.
+  - Do not model what a picture already draws unless it changes the outline (stripes, panels,
+    canopy frames, clamps, small housings). A modelled detail a few centimetres from its drawn
+    one shows up twice.
+  - A feature placed from one view is wrong in every view that draws it somewhere else. Check
+    each one against all the views that show it.
+
+  Reference views of one subject often disagree about where a part is. When the model follows
+  one view, another view's picture lands in the wrong place on it. An `align` rule in
+  `refs.json` says where a view draws a region, so its colour is looked up there:
+
+  ```json
+  { "views": { "top": "top.png", "left": "left.png" },
+    "align": [ { "view": "left", "box": [[2.1, -0.5, 0.1], [3.45, 5.2, 1.7]],
+                 "axis": "y", "model": [-0.1, 4.92], "image": [1.0, 4.95] } ] }
+  ```
+
+  Inside `box` (opposite corners, model coordinates), a point's `axis` coordinate is moved from
+  the `model` range to the `image` range before the `left` picture is read. Whether the view
+  sees the point is still decided where the model really is.
 
 Exit codes: `0` done · `1` the script failed or a view scored below `--min-iou` · `2` usage or
 file error.
 
-Only outlines are compared. Surface detail, colour and anything hidden inside the silhouette of
-every view are not measured.
+`compare` scores outlines only. Surface detail, colour and anything hidden inside the silhouette
+of every view are not measured; `texture` copies colour, it does not score it.

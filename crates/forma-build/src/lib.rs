@@ -21,6 +21,7 @@ pub mod mask;
 pub mod png;
 pub mod qa;
 pub mod refs;
+pub mod texture;
 
 use forma_core::{ExportSettings, Pivot, PolyMesh, Scene, Unit};
 use forma_lang::{eval_script, Dialect};

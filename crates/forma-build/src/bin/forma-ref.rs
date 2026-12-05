@@ -3,6 +3,8 @@
 //! Exit codes: 0 = done (and `compare` met `--min-iou`), 1 = the script failed or the model
 //! scored below `--min-iou`, 2 = usage, reference-set or file error.
 use forma_build::refs::{Blob, MapOverride, RefOptions, RefSet, CONVENTION};
+use forma_build::texture::BakeOptions;
+use forma_core::view::png_bytes;
 use forma_core::{PolyMesh, Scene};
 use forma_lang::{eval_script, Dialect};
 use std::io::Read;
@@ -16,6 +18,7 @@ USAGE:
   forma-ref outline REFS [--view NAME] [--tol F] [--json]
   forma-ref hull    REFS [--tol F] [--out FILE]
   forma-ref compare REFS SCRIPT [--out DIR] [--min-iou F] [--no-strict] [--json]
+  forma-ref texture REFS SCRIPT --out DIR [--size N] [--unlit] [--no-strict]
 
   REFS    a folder with front.png, back.png, left.png, right.png, top.png, bottom.png
           (any subset; other PNG files are ignored), or a refs.json manifest
@@ -28,6 +31,12 @@ COMMANDS:
   compare  per-view silhouette overlap of the model (IoU, 1 = identical), with the places it
            is missing or has extra material in model coordinates; --out DIR writes sheet.png
            (one row per view: reference, model, difference; red = missing, blue = extra)
+  texture  paint the model from the reference images: every surface takes the picture of the
+           view that faces it most squarely and really sees it. Writes DIR/model.glb (one
+           texture per part), textured.png (reference beside the textured model, per view)
+           turn.png (four three-quarter views) and sources.png (the same views coloured by
+           where each colour came from: greens and blues are copied from a reference, warm
+           colours and black are made up)
 
 OPTIONS:
   --longest L                  model-space length of the subject's longest side (default 1)
@@ -35,6 +44,8 @@ OPTIONS:
   --map NAME=FILE[@YAW,PITCH]  map an image to a view; repeatable; overrides the folder
   --tol F                      outline tolerance as a share of the silhouette's longer side (default 0.004)
   --min-iou F                  compare: exit 1 when any view scores below F
+  --size N                     texture: pixels per side for the largest part (default 2048)
+  --unlit                      texture: mark materials unlit (the references carry their own lighting)
 
 CAMERAS (yaw, pitch as in `forma render --yaw --pitch`):
   front 0,0   back 180,0   left 270,0   right 90,0   top 180,90   bottom 0,-90
@@ -89,7 +100,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut positional: Vec<String> = Vec::new();
     let mut opts = RefOptions::default();
-    let (mut as_json, mut strict) = (false, true);
+    let (mut as_json, mut strict, mut unlit) = (false, true, false);
+    let mut bake_opts = BakeOptions::default();
     let (mut view, mut out, mut tol, mut min_iou): (Option<String>, Option<PathBuf>, f64, Option<f64>) = (None, None, 0.004, None);
     let mut i = 0;
     while i < args.len() {
@@ -112,6 +124,11 @@ fn main() {
             }
             "--json" => as_json = true,
             "--no-strict" => strict = false,
+            "--unlit" => unlit = true,
+            "--size" => {
+                let v = value(a);
+                bake_opts.size = v.parse().ok().filter(|n| (16..=8192).contains(n)).unwrap_or_else(|| usage_err(&format!("invalid --size '{v}' (16-8192)")))
+            }
             "--longest" => opts.longest = Some(number(a, value(a))),
             "--threshold" => {
                 let v = value(a);
@@ -132,12 +149,12 @@ fn main() {
         usage_err(&format!("--tol must be between 0 and 0.5 (got {tol})"));
     }
     let Some(cmd) = positional.first().cloned() else {
-        usage_err("missing command (measure, outline, hull or compare)");
+        usage_err("missing command (measure, outline, hull, compare or texture)");
     };
     let want = match cmd.as_str() {
         "measure" | "outline" | "hull" => 2,
-        "compare" => 3,
-        other => usage_err(&format!("unknown command '{other}' (measure, outline, hull or compare)")),
+        "compare" | "texture" => 3,
+        other => usage_err(&format!("unknown command '{other}' (measure, outline, hull, compare or texture)")),
     };
     if positional.len() != want {
         usage_err(&format!("`{cmd}` takes {}", if want == 3 { "REFS and SCRIPT" } else { "REFS" }));
@@ -217,6 +234,55 @@ fn main() {
             let meshes: Vec<&PolyMesh> = names.iter().map(|n| scene.get_part(n).expect("named part").as_ref()).collect();
             if meshes.is_empty() {
                 fail(1, "the script produced no named parts");
+            }
+            if cmd == "texture" {
+                let Some(dir) = out.as_deref() else {
+                    usage_err("`texture` needs --out DIR");
+                };
+                let parts: Vec<(&str, &PolyMesh)> = names.iter().map(String::as_str).zip(meshes.iter().copied()).collect();
+                let bake = refs.bake(&parts, &bake_opts).unwrap_or_else(|e| fail(2, &e));
+                let glb = bake.glb(&scene.glb_options(true), unlit).unwrap_or_else(|e| fail(2, &e));
+                std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(2, &format!("cannot create {}: {e}", dir.display())));
+                let write = |name: &str, bytes: &[u8]| {
+                    let p = dir.join(name);
+                    std::fs::write(&p, bytes).unwrap_or_else(|e| fail(2, &format!("cannot write {}: {e}", p.display())));
+                    p.display().to_string()
+                };
+                let model = write("model.glb", &glb);
+                let sheet = write("textured.png", &png_bytes(&bake.sheet(&refs)));
+                let shots = [-36.0, 36.0, 144.0, 216.0].map(|yaw| bake.render(yaw, 27.0, 700, [222, 222, 222]));
+                let (tw, th) = (700usize, shots.iter().map(|s| s.h as usize).max().unwrap_or(1));
+                let mut turn = vec![222u8; tw * 2 * th * 2 * 3];
+                for (i, s) in shots.iter().enumerate() {
+                    let (ox, oy) = ((i % 2) * tw, (i / 2) * th);
+                    for y in 0..s.h as usize {
+                        let dst = ((oy + y) * tw * 2 + ox) * 3;
+                        turn[dst..dst + tw * 3].copy_from_slice(&s.rgb[y * tw * 3..(y + 1) * tw * 3]);
+                    }
+                }
+                let turn = write("turn.png", &png_bytes(&forma_core::view::ViewImage { w: (tw * 2) as u32, h: (th * 2) as u32, rgb: turn }));
+                let shots = [-36.0, 36.0, 144.0, 216.0].map(|yaw| bake.render_sources(yaw, 27.0, 700));
+                let mut map = vec![255u8; tw * 2 * th * 2 * 3];
+                for (i, s) in shots.iter().enumerate() {
+                    let (ox, oy) = ((i % 2) * tw, (i / 2) * th);
+                    for y in 0..s.h as usize {
+                        let dst = ((oy + y) * tw * 2 + ox) * 3;
+                        map[dst..dst + tw * 3].copy_from_slice(&s.rgb[y * tw * 3..(y + 1) * tw * 3]);
+                    }
+                }
+                let map = write("sources.png", &png_bytes(&forma_core::view::ViewImage { w: (tw * 2) as u32, h: (th * 2) as u32, rgb: map }));
+                println!("{:<12} {:>9} {:>10}", "part", "texture", "from refs");
+                for p in &bake.parts {
+                    println!("{:<12} {:>9} {:>9.1}%", p.name, format!("{0}x{0}", p.texture.w), p.seen * 100.0);
+                }
+                println!("surface coloured straight from a reference: {:.1}% (the rest is filled from neighbours or the material colour)", bake.seen * 100.0);
+                println!("by view: {}", bake.by_view.iter().map(|(n, s)| format!("{n} {:.0}%", s * 100.0)).collect::<Vec<_>>().join(", "));
+                println!("sources: {}", bake.sources.iter().map(|(n, s)| format!("{n} {:.1}%", s * 100.0)).collect::<Vec<_>>().join(", "));
+                println!("map:   {map}");
+                println!("model: {model}
+sheet: {sheet}
+turn:  {turn}");
+                return;
             }
             let c = refs.compare(&meshes, out.as_deref()).unwrap_or_else(|e| fail(2, &e));
             if as_json {

@@ -47,12 +47,47 @@ pub struct MapOverride {
     pub camera: Option<(f64, f64)>,
 }
 
+/// Says that one view draws a region of the subject somewhere else than the model has it
+/// (reference views of one subject often disagree). When the texture bake looks a model point
+/// inside `box` up in `view`, the point's `axis` coordinate is moved from the `model` range to the
+/// `image` range first. Visibility is still tested where the model really is.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Align {
+    pub view: String,
+    /// Opposite corners of the model-space box the rule applies to.
+    #[serde(rename = "box")]
+    pub region: [[f64; 3]; 2],
+    /// `x`, `y` or `z`.
+    pub axis: char,
+    /// Where the region lies along `axis` on the model.
+    pub model: [f64; 2],
+    /// Where this view shows it, in the same model units.
+    pub image: [f64; 2],
+}
+
+impl Align {
+    /// `p` moved to where the view shows it, or `p` unchanged outside the box.
+    pub fn apply(&self, p: Vec3) -> Vec3 {
+        let c = [p.x, p.y, p.z];
+        if (0..3).any(|a| c[a] < self.region[0][a].min(self.region[1][a]) || c[a] > self.region[0][a].max(self.region[1][a])) {
+            return p;
+        }
+        let a = AXES.iter().position(|x| *x == self.axis).unwrap_or(0);
+        let mut c = c;
+        c[a] = self.image[0] + (c[a] - self.model[0]) * (self.image[1] - self.image[0]) / (self.model[1] - self.model[0]);
+        Vec3::new(c[0], c[1], c[2])
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RefOptions {
     /// Model-space length of the subject's longest side (default 1).
     pub longest: Option<f64>,
     pub threshold: Option<u8>,
     pub map: Vec<MapOverride>,
+    /// Texture alignment rules, added to the manifest's.
+    pub align: Vec<Align>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +98,8 @@ struct RefManifest {
     #[serde(default)]
     threshold: Option<u8>,
     views: BTreeMap<String, ViewEntry>,
+    #[serde(default)]
+    align: Vec<Align>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,7 +128,7 @@ pub struct RefView {
     /// Silhouette cropped to `bbox`.
     pub mask: Mask,
     /// The picture cropped to `bbox`, RGB.
-    rgb: Vec<u8>,
+    pub(crate) rgb: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +137,8 @@ pub struct RefSet {
     /// PNG files in the folder that are not mapped to a view.
     pub ignored: Vec<String>,
     pub longest: f64,
+    /// Texture alignment rules (see [`Align`]).
+    pub align: Vec<Align>,
 }
 
 fn standard_camera(name: &str) -> Option<(f64, f64)> {
@@ -205,11 +244,13 @@ impl RefSet {
         let mut entries: Vec<(String, PathBuf, (f64, f64))> = Vec::new();
         let mut ignored = Vec::new();
         let (mut longest, mut threshold) = (None, None);
+        let mut align = Vec::new();
         if let Some(mp) = &manifest_path {
             let label = crate::path_str(mp);
             let text = std::fs::read_to_string(mp).map_err(|e| format!("cannot read {label}: {e}"))?;
             let m: RefManifest = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(|e| format!("{label}: {e}"))?;
             (longest, threshold) = (m.longest, m.threshold);
+            align = m.align;
             for (name, entry) in m.views {
                 let (image, yaw, pitch) = match entry {
                     ViewEntry::Image(i) => (i, None, None),
@@ -260,7 +301,20 @@ impl RefSet {
         }
         let threshold = opts.threshold.or(threshold).unwrap_or(DEFAULT_THRESHOLD);
         let views = entries.iter().map(|(n, p, c)| RefView::load(n, p, *c, threshold)).collect::<Result<Vec<_>, _>>()?;
-        Ok(RefSet { views, ignored, longest })
+        align.extend(opts.align.iter().cloned());
+        for a in &align {
+            if !views.iter().any(|v| v.name == a.view) {
+                return Err(format!("align: no reference view '{}'", a.view));
+            }
+            if !AXES.contains(&a.axis) {
+                return Err(format!("align: axis must be x, y or z (got '{}')", a.axis));
+            }
+            let finite = a.region.iter().flatten().chain(&a.model).chain(&a.image).all(|v| v.is_finite());
+            if !finite || (a.model[1] - a.model[0]).abs() < 1e-9 {
+                return Err(format!("align for view '{}': model range must span a length, and every number must be finite", a.view));
+            }
+        }
+        Ok(RefSet { views, ignored, longest, align })
     }
 
     pub fn view(&self, name: &str) -> Result<&RefView, String> {
@@ -670,10 +724,10 @@ fn fit_image(img: &ViewImage, max_w: usize, max_h: usize) -> ViewImage {
     ViewImage { w: dw as u32, h: dh as u32, rgb }
 }
 
-/// Rows of (reference, model, difference) tiles on a white sheet.
-fn contact_sheet(rows: &[[ViewImage; 3]]) -> ViewImage {
+/// Rows of tiles on a white sheet (reference, model, difference for a comparison).
+pub(crate) fn contact_sheet<const N: usize>(rows: &[[ViewImage; N]]) -> ViewImage {
     const CELL: (usize, usize) = (470, 310);
-    let (w, h) = (CELL.0 * 3, CELL.1 * rows.len().max(1));
+    let (w, h) = (CELL.0 * N, CELL.1 * rows.len().max(1));
     let mut rgb = vec![255u8; w * h * 3];
     for (r, row) in rows.iter().enumerate() {
         for (c, tile) in row.iter().enumerate() {
