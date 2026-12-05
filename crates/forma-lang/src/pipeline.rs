@@ -2613,7 +2613,14 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
+                let face_sel = match (kw.get("faces"), kw.get("tag")) {
+                    (Some(v), _) => Some(
+                        FaceSelector::parse_simple(v.as_str(&ctx)?)
+                            .map_err(|e| format!("{ctx}: {e}"))?,
+                    ),
+                    (None, Some(v)) => Some(FaceSelector::Tag(v.as_str(&ctx)?.to_string())),
+                    (None, None) => None,
+                };
                 let mat = forma_core::Material {
                     name: mname,
                     color: rgba,
@@ -2625,7 +2632,7 @@ impl<'a> Parser<'a> {
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
                 };
-                mesh.assign_material(mat, tag_filter);
+                mesh.assign_material_by_selector(mat, face_sel.as_ref());
                 Ok(mesh)
             }
             "color" => {
@@ -2647,7 +2654,14 @@ impl<'a> Parser<'a> {
                     rgba[2].clamp(0.0, 1.0),
                     rgba[3].clamp(0.0, 1.0),
                 ];
-                let tag_filter = kw.get("faces").or_else(|| kw.get("tag")).map(|v| v.as_str(&ctx)).transpose()?;
+                let face_sel = match (kw.get("faces"), kw.get("tag")) {
+                    (Some(v), _) => Some(
+                        FaceSelector::parse_simple(v.as_str(&ctx)?)
+                            .map_err(|e| format!("{ctx}: {e}"))?,
+                    ),
+                    (None, Some(v)) => Some(FaceSelector::Tag(v.as_str(&ctx)?.to_string())),
+                    (None, None) => None,
+                };
                 let name = if rgba[3] < 1.0 - 1e-4 {
                     format!("rgba_{:.2}_{:.2}_{:.2}_{:.2}", rgba[0], rgba[1], rgba[2], rgba[3])
                 } else {
@@ -2660,7 +2674,7 @@ impl<'a> Parser<'a> {
                     roughness: 0.5,
                     ..Default::default()
                 };
-                mesh.assign_material(mat, tag_filter);
+                mesh.assign_material_by_selector(mat, face_sel.as_ref());
                 Ok(mesh)
             }
             "mirror" => {
