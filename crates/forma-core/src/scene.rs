@@ -2,7 +2,7 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
-use crate::export_opts::{export_mesh_with_options, ExportSettings, GlbOptions};
+use crate::export_opts::{export_mesh_with_options, export_mesh_with_options_named, write_glb_bytes_opts_named, ExportSettings, GlbOptions};
 use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::fillet;
@@ -532,6 +532,19 @@ impl Scene {
         GlbOptions::new(yup, self.unit).with_settings(self.export_settings)
     }
 
+    /// Export the selected or last modified part as GLB, preserving its name.
+    /// A scene with only instances is exported as a merged mesh.
+    pub fn export_part_glb_bytes(&self, part: Option<&str>) -> Result<Vec<u8>, SceneError> {
+        if let Some(name) = part.or_else(|| self.last_part_name()) {
+            let mesh = self.get_part(name)?;
+            return write_glb_bytes_opts_named(mesh, &self.glb_options(true), name)
+                .map_err(SceneError::OpFailed);
+        }
+        let mesh = self.merged_scene_mesh()?;
+        self.export_mesh_bytes(&mesh, "glb")
+            .map_err(SceneError::OpFailed)
+    }
+
     /// Export ALL named scene parts and lightweight instances as a hierarchical glTF 2.0 `.glb`
     /// with automatic O(V) structural/geometric deduplication.
     pub fn export_scene_glb_bytes(&self, yup: bool) -> Result<Vec<u8>, SceneError> {
@@ -645,7 +658,7 @@ impl Scene {
                 .export_blueprint_svg_scene_string()
                 .map(String::into_bytes),
             other => Err(SceneError::OpFailed(format!(
-                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .blend, .png, .svg)"
+                "unsupported scene export extension '.{other}' (supported: .glb, .obj, .stl, .3mf, .step, .stp, .png, .svg)"
             ))),
         }
     }
@@ -1379,16 +1392,12 @@ impl Scene {
     }
 
     pub fn export(&self, path: &Path, part_opt: Option<&str>) -> Result<MeshInvariants, SceneError> {
-        if let Some(p) = part_opt {
+        if let Some(p) = part_opt.or_else(|| self.last_part_name()) {
             let entry = self
                 .parts
                 .get(p)
                 .ok_or_else(|| SceneError::UnknownPart(p.to_string(), self.part_list_str()))?;
-            export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
-            return Ok(entry.inv.clone());
-        }
-        if let Some(entry) = self.last_part_name().and_then(|last| self.parts.get(last)) {
-            export_mesh_with_options(&entry.mesh, path, &self.glb_options(true)).map_err(SceneError::OpFailed)?;
+            export_mesh_with_options_named(&entry.mesh, path, &self.glb_options(true), p).map_err(SceneError::OpFailed)?;
             return Ok(entry.inv.clone());
         }
         let mesh = self.merged_scene_mesh()?;
