@@ -176,6 +176,10 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 let s: String = chars[start..i].iter().collect();
                 let v: f64 = s.parse().map_err(|_| format!("line {line}: invalid number '{s}'"))?;
+                // `1e999` parses fine but overflows to inf, which would leak into geometry and exports.
+                if !v.is_finite() {
+                    return Err(format!("line {line}: non-finite number '{s}' (out of range)"));
+                }
                 out.push((Tok::Num(v), line));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -1638,7 +1642,7 @@ impl<'a> Parser<'a> {
                     _ => Err(format!("{ctx}: expected a list or string")),
                 };
             }
-            "deg" => return Ok(Val::Num(get_num(0, "x", None)?.to_degrees())),
+            "deg" => return Ok(Val::Num(check_finite(get_num(0, "x", None)?.to_degrees(), "deg")?)),
             "rad" => return Ok(Val::Num(get_num(0, "x", None)?.to_radians())),
             "bezier" => {
                 let ctrl = kw.get("points").or_else(|| kw.get("pts")).or_else(|| pos.first())
