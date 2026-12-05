@@ -1035,7 +1035,7 @@ pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(mesh.verts.len() * 32 + mesh.faces.len() * 20);
     writeln!(out, "# Exported by forma-core 0.4").map_err(|e| e.to_string())?;
     for v in &mesh.verts {
-        writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+        writeln!(out, "v {} {} {}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
     }
     for face in &mesh.faces {
         write!(out, "f").map_err(|e| e.to_string())?;
@@ -1071,7 +1071,7 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         writeln!(out, "o {}", if clean_name.is_empty() { "part" } else { &clean_name })
             .map_err(|e| e.to_string())?;
         for v in &mesh.verts {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            writeln!(out, "v {} {} {}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
         }
         for face in &mesh.faces {
             write!(out, "f").map_err(|e| e.to_string())?;
@@ -1240,7 +1240,7 @@ pub fn write_3mf_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>,
         unit.threemf_name()
     ));
     for v in &mesh.verts {
-        model.push_str(&format!(r#"<vertex x="{:.6}" y="{:.6}" z="{:.6}"/>"#, v.x, v.y, v.z));
+        model.push_str(&format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, v.x, v.y, v.z));
     }
     model.push_str("</vertices><triangles>");
     for fi in 0..mesh.faces.len() {
@@ -1280,7 +1280,7 @@ pub fn write_scene_3mf_bytes_with_unit(parts: &[(&str, &PolyMesh)], unit: Unit) 
             xml_escape_attr(name)
         ));
         for v in &mesh.verts {
-            model.push_str(&format!(r#"<vertex x="{:.6}" y="{:.6}" z="{:.6}"/>"#, v.x, v.y, v.z));
+            model.push_str(&format!(r#"<vertex x="{}" y="{}" z="{}"/>"#, v.x, v.y, v.z));
         }
         model.push_str("</vertices><triangles>");
         for fi in 0..mesh.faces.len() {
