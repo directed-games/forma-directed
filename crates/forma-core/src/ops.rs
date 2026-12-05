@@ -1863,6 +1863,7 @@ fn bevel_general_polyhedron(
     }
 
     // 2. Emit bevel strips ONLY across selected edges (deterministic sorted order)
+    let mut strips = 0usize;
     let adj = mesh.build_adjacency();
     let mut sorted_sel: Vec<(usize, usize)> = sel_set.iter().copied().collect();
     sorted_sel.sort_unstable();
@@ -1900,11 +1901,23 @@ fn bevel_general_polyhedron(
             }
             if quad.len() >= 3 {
                 let fi = out.add_face(quad, op_id, Some("bevel"));
+                strips += 1;
                 let m0 = mesh.faces[f0].mat_id;
                 let m1 = mesh.faces[f1].mat_id;
                 out.faces[fi].mat_id = if m0 == m1 { m0 } else { m0.min(m1) };
             }
         }
+    }
+
+    // An edge whose two ends each meet no other selected edge tapers to nothing at both ends, so
+    // it gets no strip. When that is true of every selected edge the mesh would come back
+    // unchanged: say so instead.
+    if strips == 0 {
+        return Err(format!(
+            "bevel: none of the {} selected edges could be bevelled: each ends at corners where no other selected edge meets it. \
+             Select connected edges (sharp, all, top_rim), or round separate edges with fillet(edges, r, segs=1)",
+            sel_set.len()
+        ));
     }
 
     // 3. Emit vertex corner polygons at >= 3-selected-edge junctions
