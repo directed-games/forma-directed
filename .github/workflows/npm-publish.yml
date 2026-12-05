@@ -7,6 +7,8 @@ on:
 
 jobs:
   publish:
+    # forma-directed carries upstream's package name: only the upstream repository may publish it.
+    if: github.repository == 'wrong-nebula/forma'
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -27,7 +27,7 @@ Forma replaces headless Blender's 3D mesh modeling, boolean, and studio-preview 
 ## What this build changes
 
 Upstream Forma lives at **[wrong-nebula/forma](https://github.com/wrong-nebula/forma)**. This repository is that code, merged through upstream commit
-`fe9e288` ([#233](https://github.com/wrong-nebula/forma/pull/233)), plus the three groups of changes below. It keeps upstream's licence (GPL-3.0) and
+`20fd619` ([#236](https://github.com/wrong-nebula/forma/pull/236)), plus the three groups of changes below. It keeps upstream's licence (GPL-3.0) and
 package names. Nothing here is published to npm or as a release: build it from source (`cargo build --release`).
 
 ### 1. Our additions
@@ -74,20 +74,20 @@ Changes made while merging them:
 ### 3. Fixes that exist only here
 
 - `bevel` on edges that do not connect to another selected edge (for example `bevel("vertical", w)` on a stepped union)
-  returned the input unchanged with no warning on upstream `main`. Here it is an error that points to
+  returns the input unchanged with no warning on upstream `main` ([#245](https://github.com/wrong-nebula/forma/issues/245)). Here it is an error that points to
   `fillet(edges, r, segs=1)`.
 - A single part exported to `.glb` keeps its name ([#233](https://github.com/wrong-nebula/forma/pull/233)) and still honours export pivots, smoothing and provenance.
 
 ### What it costs
 
 Upstream keeps the core small on purpose. This build trades some of that for the features above.
-Measured on Windows x64, release build, against upstream `fe9e288`:
+Measured on Windows x64, release build, against upstream `20fd619`:
 
 | | Upstream | This build |
 |---|---:|---:|
-| `forma.exe` | 3,279,872 bytes | 3,655,680 bytes (+11%) |
-| `forma-mcp.exe` | 3,348,992 bytes | 3,661,312 bytes (+9%) |
-| `wasm/forma.wasm` as committed | 1,306,138 bytes | 1,423,602 bytes (built without `wasm-opt`) |
+| `forma.exe` | 3,323,392 bytes | 3,707,392 bytes (+12%) |
+| `forma-mcp.exe` | 3,392,000 bytes | 3,712,512 bytes (+9%) |
+| `wasm/forma.wasm` as committed | 1,323,081 bytes | 1,441,775 bytes (built without `wasm-opt`) |
 | MCP tool schema, 4 tools, `o200k` tokens | 1,106 | 1,141 |
 | Dependencies of the core crates | unchanged | unchanged |
 
