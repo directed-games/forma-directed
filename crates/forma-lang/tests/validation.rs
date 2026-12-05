@@ -146,8 +146,6 @@ fn pipe_rejects_duplicate_keyword_arguments() {
 #[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
-        ("x = 5 [2]", "'['"),
-        ("def p(a) = (a, 0, 1)\nz = p(30)[2]", "'['"),
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),
         ("box(1,1,1) sphere(1)", "identifier 'sphere'"),
     ] {
@@ -155,8 +153,14 @@ fn pipe_rejects_a_second_expression_on_the_same_line() {
         assert!(e.contains("unexpected") && e.contains(tok) && e.contains("end of statement"), "{src:?} -> {e}");
         assert!(e.lines().count() == 1, "one-line message expected: {e}");
     }
-    let e = pipe_err("a = box(1,1,1)\nz = (1, 2, 3)[2]");
+    let e = pipe_err("a = box(1,1,1)\nb = box(1,1,1) box(2,2,2)");
     assert!(e.starts_with("line 2:"), "{e}");
+    // `[` after a value is list indexing in this build (xs[i]), so it is checked as an index,
+    // not reported as a second expression.
+    assert!(pipe_err("x = 5 [2]").contains("only lists and tuples can be indexed"));
+    let mut indexed = Scene::new();
+    eval_script(&mut indexed, Dialect::Pipe, "def p(a) = (a, 0, 1)\nz = p(30)[2]").unwrap();
+    assert_eq!(indexed.get_scalar("z"), Some(1.0));
 
     // A newline or ';' still separates statements, and a rejected line rolls back.
     let mut s = Scene::new();
