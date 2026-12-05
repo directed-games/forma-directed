@@ -338,11 +338,21 @@ pub fn bevel_edges_with_warning(
     ) {
         let do_top = matches!(sel, EdgeSelector::TopRim | EdgeSelector::OuterRim);
         let do_bot = matches!(sel, EdgeSelector::BottomRim | EdgeSelector::OuterRim);
-        if let Some((beveled, clamped_w)) = try_bevel_z_rims(mesh, width, segments, do_top, do_bot, op_id) {
+        if let Some((mut beveled, clamped_w)) = try_bevel_z_rims(mesh, width, segments, do_top, do_bot, op_id) {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
+            }
+            // Intersect with the original as the left operand to retain its faces
+            // and material boundaries, including boundaries inside a planar cap.
+            let base_material = mesh.faces[0].mat_id;
+            if mesh.faces.iter().any(|face| face.mat_id != base_material) {
+                beveled = boolean_op(mesh, &beveled, BoolOp::Intersect, None, op_id)?;
+            } else if base_material != 0 {
+                for face in &mut beveled.faces {
+                    face.mat_id = base_material;
+                }
             }
             return Ok((beveled, join_warnings(warnings)));
         }
@@ -1442,7 +1452,6 @@ fn try_bevel_z_rims_footprint(
     m.materials = mesh.materials.clone();
     m.smooth_angle_deg = mesh.smooth_angle_deg;
     m.weighted_normals = mesh.weighted_normals;
-    let uniform_mat = if mesh.materials.len() == 1 { Some(0u16) } else { None };
     let n = outer.len();
 
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(clean_rings.len());
@@ -1517,11 +1526,6 @@ fn try_bevel_z_rims_footprint(
         }
     }
 
-    if let Some(mid) = uniform_mat {
-        for f in &mut m.faces {
-            f.mat_id = mid;
-        }
-    }
     m.ensure_outward_winding();
     let inv = MeshInvariants::compute(&m);
     if !inv.is_valid_solid() {
