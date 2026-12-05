@@ -36,7 +36,7 @@ list-comp      ::= expr [ \t\r\n]+ "for" [ \t\r\n]+ ident [ \t\r\n]+ "in" [ \t\r
 range-args     ::= expr (ws-nl "," ws-nl expr (ws-nl "," ws-nl expr)?)?
 
 pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
-             | "bevel" | "shell" | "extrude" | "inset" | "subsurf" | "subdiv"
+             | "bevel" | "fillet" | "shell" | "extrude" | "inset" | "subsurf" | "subdiv"
              | "move" | "translate" | "rot" | "rotate" | "scale"
              | "align_z0" | "align" | "on" | "place_on" | "mirror"
              | "pattern_linear" | "pattern_radial" | "array" | "radial"

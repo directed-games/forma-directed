@@ -163,8 +163,13 @@ impl EdgeSelector {
                     rest.parse::<f64>().map(|min_deg| Self::Sharp { min_deg }).map_err(|e| e.to_string())
                 } else if let Some(rest) = s.strip_prefix("dihedral>") {
                     rest.parse::<f64>().map(|min_deg| Self::Sharp { min_deg }).map_err(|e| e.to_string())
+                } else if let Some(rest) = s.strip_prefix("between:") {
+                    let (a, b) = rest
+                        .split_once(',')
+                        .ok_or_else(|| format!("edge selector 'between:' needs two face selectors, e.g. between:top,front (got '{s}')"))?;
+                    Ok(Self::Between(FaceSelector::parse_simple(a)?, FaceSelector::parse_simple(b)?))
                 } else {
-                    Err(format!("unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, boundary)"))
+                    Err(format!("unknown edge selector '{s}' (valid: all, vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, between:<face>,<face>, boundary)"))
                 }
             }
         }

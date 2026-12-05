@@ -431,7 +431,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
 fn max_pipe_positional(op_name: &str) -> Option<usize> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => 1,
-        "bevel" => 3,
+        "bevel" | "fillet" => 3,
         "shell" | "extrude" | "subsurf" | "subdiv" => 2,
         "inset" => 3,
         "move" | "translate" | "rot" | "rotate" | "scale" => 3,
@@ -477,7 +477,7 @@ const SOFT_CALL_NAMES: &[&str] =
     &["min", "max", "clamp", "floor", "ceil", "round", "mod", "pow", "lerp", "len"];
 
 const PIPE_OP_NAMES: &[&str] = &[
-    "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
+    "add", "union", "cut", "sub", "diff", "intersect", "bevel", "fillet", "shell", "extrude", "inset", "subsurf",
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
     "solidify", "deform", "unwrap", "uv", "box_uv", "vcolor", "bake_color", "remesh", "bisect", "pivot", "group",
@@ -606,6 +606,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
     Some(match op_name {
         "add" | "union" | "cut" | "sub" | "diff" | "intersect" => &["other", "at"],
         "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
+        "fillet" => &["edges", "r", "radius", "segs", "segments"],
         "shell" => &["t", "thickness", "wall", "open_top"],
         "extrude" => &["faces", "dist", "d"],
         "inset" => &["faces", "amt", "amount", "depth"],
@@ -1955,7 +1956,7 @@ impl<'a> Parser<'a> {
                 return Ok(Val::Num(added as f64));
             }
             // Functional call equivalents of pipeline ops: e.g. cut(base, cyl(...)), bevel(nut, top_rim, 0.1)
-            "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "shell"
+            "add" | "union" | "cut" | "sub" | "diff" | "intersect" | "bevel" | "fillet" | "shell"
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
@@ -2444,6 +2445,18 @@ impl<'a> Parser<'a> {
                     self.scene.push_warning(msg);
                 }
                 Ok(out)
+            }
+            "fillet" => {
+                let sel_s = kw.get("edges").or_else(|| pos.first()).ok_or(format!("{ctx}: missing edges selector"))?.as_str(&ctx)?;
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let r = kw
+                    .get("r")
+                    .or_else(|| kw.get("radius"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: missing radius"))?
+                    .as_num(&ctx)?;
+                let segs = kw.get("segs").or_else(|| kw.get("segments")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(4.0) as usize;
+                forma_core::fillet::fillet_edges(&mesh, &sel, r, segs, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
             "shell" => {
                 let t = kw

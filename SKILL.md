@@ -100,6 +100,7 @@ Minimize round-trips and output tokens by treating `Forma-Pipe` as a parametric 
 - **Booleans:** `add(b, at=)`, `cut(b, at=)`, `intersect(b)` — `at=[...]` runs fast batch CSG.
 - **Features:**
   - `bevel(edges, w, segs=1)` — semantic selectors: `vertical`, `top_rim`, `bottom_rim`, `outer_rim`, `sharp`, `all` (never guess integer edge indices).
+  - `fillet(edges, r, segs=4)` — true constant-radius round (convex or concave) on any edges between planar faces; same selectors as `bevel`, plus `"between:top,front"` for one edge pair. Errors out (never silently clamps) if `r` is too large or a corner is unsupported. `bevel` stays the quick chamfer / Z-prism rounder.
   - `shell(t, open_top=true)` — hollow solid with wall thickness `t`.
   - `subsurf(levels=1, crease=false)` — Catmull-Clark subdivision (`crease=true` preserves sharp rims).
   - `extrude(faces, d)` | `inset(faces, amt, depth=0)` — face selectors: `top`, `bottom`, `sides`, `all`.
@@ -162,6 +163,16 @@ enclosure = box(3.0, 2.0, 1.0, z0=0)
   | bevel(vertical, 0.2, segs=3)
   | shell(0.15, open_top=true)
   | mat("anodized_teal", color=(0.18, 0.56, 0.60), metallic=0.7, roughness=0.35)
+```
+
+### Rounded Raspberry Pi 5 Case (mm)
+```forma
+case = box(92, 62, 24, z0=0)
+  | fillet(vertical, 6, segs=8)
+  | fillet(bottom_rim, 3, segs=6)
+  | shell(2.4, open_top=true)
+  | cut(box(8, 20, 8), at=[(-46, -8, 12)])
+  | cut(box(20, 8, 6), at=[(10, 31, 10)])
 ```
 
 ### Helical Threaded Hex Bolt

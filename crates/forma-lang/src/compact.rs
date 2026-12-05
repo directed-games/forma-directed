@@ -416,6 +416,15 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
                 let segs = if tokens.len() > 4 { parse_f(tokens[4], line)? as usize } else { 1 };
                 scene.bevel(tokens[1], &sel, w, segs).map_err(|e| format!("line {line}: {e}"))?;
             }
+            "fil" => {
+                if tokens.len() < 4 {
+                    return Err(format!("line {line}: fil requires ID edge_sel radius [segs]"));
+                }
+                let sel = EdgeSelector::parse_simple(tokens[2]).map_err(|e| format!("line {line}: {e}"))?;
+                let r = parse_f(tokens[3], line)?;
+                let segs = if tokens.len() > 4 { parse_f(tokens[4], line)? as usize } else { 4 };
+                scene.fillet(tokens[1], &sel, r, segs).map_err(|e| format!("line {line}: {e}"))?;
+            }
             "shl" => {
                 if tokens.len() < 3 {
                     return Err(format!("line {line}: shl requires ID thickness [open|closed]"));

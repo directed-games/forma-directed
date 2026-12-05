@@ -5,6 +5,7 @@ use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
 use crate::export_opts::{export_mesh_with_options, ExportSettings, GlbOptions};
 use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
+use crate::fillet;
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
@@ -1252,6 +1253,13 @@ impl Scene {
         if let Some(msg) = warn {
             self.push_warning(msg);
         }
+        self.set_part(target, res)
+    }
+
+    pub fn fillet(&mut self, target: &str, sel: &EdgeSelector, radius: f64, segments: usize) -> Result<MeshInvariants, SceneError> {
+        let m = Arc::clone(self.get_part(target)?);
+        let op = self.next_op();
+        let res = fillet::fillet_edges(&m, sel, radius, segments, op).map_err(SceneError::OpFailed)?;
         self.set_part(target, res)
     }
 
