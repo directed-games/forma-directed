@@ -1380,6 +1380,43 @@ fn partition_chart_by_cut(ch: &Chart, axis: usize, cut_val: f64) -> (Vec<usize>,
     (a_faces, b_faces)
 }
 
+/// World-scale box (triplanar) projection for tiling materials.
+///
+/// Each face is projected onto the plane of its dominant normal axis, so one UV
+/// unit spans `tile` metres on every face (`meters_per_unit` converts model
+/// units) and repeating textures keep the same scale everywhere. Opposite faces
+/// are not mirrored. Writes per-corner UVs to `mesh.faces[fi].uvs`.
+pub fn unwrap_box(mesh: &mut PolyMesh, meters_per_unit: f64, tile: f64) -> Result<(), String> {
+    if !(tile.is_finite() && tile > 0.0) {
+        return Err(format!("box_uv: tile must be a positive number, got {tile}"));
+    }
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("box_uv: empty mesh".into());
+    }
+    let k = meters_per_unit / tile;
+    for fi in 0..mesh.faces.len() {
+        let n = mesh.face_normal(fi);
+        let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs());
+        let uvs: Vec<[f32; 2]> = mesh.faces[fi]
+            .verts
+            .iter()
+            .map(|&vi| {
+                let p = mesh.verts[vi] * k;
+                let (u, v) = if az >= ax && az >= ay {
+                    (p.x, if n.z >= 0.0 { p.y } else { -p.y })
+                } else if ax >= ay {
+                    (if n.x >= 0.0 { p.y } else { -p.y }, p.z)
+                } else {
+                    (if n.y >= 0.0 { -p.x } else { p.x }, p.z)
+                };
+                [u as f32, v as f32]
+            })
+            .collect();
+        mesh.faces[fi].uvs = uvs;
+    }
+    Ok(())
+}
+
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Forma's 2-stage `int4` decision models.
 /// Writes non-overlapping `[0, 1]^2` UV coordinates directly onto `mesh.faces[fi].uvs`.

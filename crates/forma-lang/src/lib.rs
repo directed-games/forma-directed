@@ -126,6 +126,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Parts are auto-smoothed at 35 degrees unless they call `smooth()`/`flat()`; bare `smooth(50)` or bare `flat()` changes that default for the whole scene\n\
              - `mat(name, color=, alpha=0.4, emissive=(r,g,b), glow=5, double_sided=true)` — glTF transparency (BLEND), emission (glow>1 uses KHR_materials_emissive_strength), two-sided cards/foliage\n\
              - `unwrap(angle=45, margin=0.01)` — pure-Rust LSCM conformal UV unwrap + MaxRects atlas pack into [0,1]^2\n\
+             - `box_uv(tile=1)` — world-scale box projection for tiling materials: 1 UV repeat per `tile` metres on every face\n\
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(
