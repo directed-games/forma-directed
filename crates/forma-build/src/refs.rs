@@ -442,7 +442,9 @@ impl RefSet {
                 warnings.push(format!("no view shows the {} axis; add another view to fix that size", AXES[a]));
             }
         }
-        Measure { convention: CONVENTION, longest: self.longest, size, views, pairs, ignored: self.ignored.clone(), warnings }
+        let contradictions = self.contradictions();
+        warnings.extend(contradictions.iter().map(|c| c.describe()));
+        Measure { convention: CONVENTION, longest: self.longest, size, views, pairs, contradictions, ignored: self.ignored.clone(), warnings }
     }
 
     /// The silhouette of an axis-aligned view as a counter-clockwise polygon in model
@@ -1000,6 +1002,9 @@ pub struct Measure {
     pub size: [Option<f64>; 3],
     pub views: Vec<ViewMeasure>,
     pub pairs: Vec<PairCheck>,
+    /// The parts of each silhouette that the other views leave no room for
+    /// ([`RefSet::contradictions`]); each is also one of the `warnings`.
+    pub contradictions: Vec<crate::regions::Contradiction>,
     pub ignored: Vec<String>,
     pub warnings: Vec<String>,
 }

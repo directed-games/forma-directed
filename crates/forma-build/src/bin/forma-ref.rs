@@ -3,6 +3,7 @@
 //! Exit codes: 0 = done (and `compare` met `--min-iou`), 1 = the script failed or the model
 //! scored below `--min-iou`, 2 = usage, reference-set or file error.
 use forma_build::refs::{Blob, MapOverride, RefOptions, RefSet, CONVENTION};
+use forma_build::regions::RegionOptions;
 use forma_build::texture::BakeOptions;
 use forma_core::view::png_bytes;
 use forma_core::{PolyMesh, Scene};
@@ -18,6 +19,7 @@ USAGE:
   forma-ref outline REFS [--view NAME] [--tol F] [--json]
   forma-ref grid    REFS --out DIR [--view NAME] [--step F]
   forma-ref hull    REFS [--tol F] [--out FILE] [--json]
+  forma-ref regions REFS [--view NAME] [--colours N] [--merge F] [--min F] [--outlines] [--out DIR] [--json]
   forma-ref compare REFS SCRIPT [--out DIR] [--min-iou F] [--no-strict] [--json]
   forma-ref texture REFS SCRIPT --out DIR [--size N] [--unlit] [--no-strict]
 
@@ -26,7 +28,9 @@ USAGE:
   SCRIPT  a Forma-Pipe script, or - for stdin
 
 COMMANDS:
-  measure  proportions solved across all views, and how well the views agree
+  measure  proportions solved across all views, and how well the views agree: per pair of
+           opposite views, and per place where one view shows the subject and the others
+           leave no room for it (in model coordinates, with the views that rule it out)
   outline  each silhouette as a polygon in model coordinates, ready to paste into extrude2d
   grid     each reference picture under a grid ruled in model coordinates (DIR/<view>_grid.png),
            for reading where a step, chamfer or panel line starts and ends; red lines pass through 0
@@ -34,6 +38,11 @@ COMMANDS:
            with openings cut through. Views at other angles (45 degrees, from above) carve it
            further: each is fitted to the solid and intersected; one that contradicts the
            others is left out with a warning. --json adds how each angled view was placed
+  regions  what is inside the outlines: every area of one colour (paint, dark recesses, glass)
+           with its box and centre in model coordinates, per view, in one palette shared by
+           all views; then the colours two views show at different places along the axis they
+           share. --outlines adds each area as a polygon for extrude2d; --out DIR writes
+           DIR/<view>_regions.png, the view redrawn in its palette colours
   compare  per-view silhouette overlap of the model (IoU, 1 = identical), with the places it
            is missing or has extra material in model coordinates; --out DIR writes sheet.png
            (one row per view: reference, model, difference; red = missing, blue = extra)
@@ -51,6 +60,10 @@ OPTIONS:
   --tol F                      outline tolerance as a share of the silhouette's longer side (default 0.004)
   --step F                     grid: model units between lines (default: 8 to 20 lines on the longer side)
   --min-iou F                  compare: exit 1 when any view scores below F
+  --colours N                  regions: the most colours to split the pictures into (default 6)
+  --merge F                    regions: colours closer than F (0-255 steps, brightness at 60%)
+                               are one colour (default 30)
+  --min F                      regions: smallest area listed, as a share of the silhouette (default 0.003)
   --size N                     texture: pixels per side for the largest part (default 2048)
   --unlit                      texture: mark materials unlit (the references carry their own lighting)
 
@@ -111,6 +124,7 @@ fn main() {
     let mut bake_opts = BakeOptions::default();
     let (mut view, mut out, mut tol, mut min_iou): (Option<String>, Option<PathBuf>, f64, Option<f64>) = (None, None, 0.004, None);
     let mut step: Option<f64> = None;
+    let mut region_opts = RegionOptions::default();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -148,6 +162,13 @@ fn main() {
             "--tol" => tol = number(a, value(a)),
             "--step" => step = Some(number(a, value(a))),
             "--min-iou" => min_iou = Some(number(a, value(a))),
+            "--colours" | "--colors" => {
+                let v = value(a);
+                region_opts.colours = v.parse().ok().filter(|n| (1..=32).contains(n)).unwrap_or_else(|| usage_err(&format!("invalid {a} '{v}' (1-32)")))
+            }
+            "--merge" => region_opts.merge = number(a, value(a)),
+            "--min" => region_opts.min_share = number(a, value(a)),
+            "--outlines" => region_opts.outlines = true,
             "-" => positional.push(a.to_string()),
             flag if flag.starts_with('-') => usage_err(&format!("unknown flag '{flag}'")),
             _ => positional.push(a.to_string()),
@@ -158,12 +179,12 @@ fn main() {
         usage_err(&format!("--tol must be between 0 and 0.5 (got {tol})"));
     }
     let Some(cmd) = positional.first().cloned() else {
-        usage_err("missing command (measure, outline, grid, hull, compare or texture)");
+        usage_err("missing command (measure, outline, grid, hull, regions, compare or texture)");
     };
     let want = match cmd.as_str() {
-        "measure" | "outline" | "grid" | "hull" => 2,
+        "measure" | "outline" | "grid" | "hull" | "regions" => 2,
         "compare" | "texture" => 3,
-        other => usage_err(&format!("unknown command '{other}' (measure, outline, grid, hull, compare or texture)")),
+        other => usage_err(&format!("unknown command '{other}' (measure, outline, grid, hull, regions, compare or texture)")),
     };
     if positional.len() != want {
         usage_err(&format!("`{cmd}` takes {}", if want == 3 { "REFS and SCRIPT" } else { "REFS" }));
@@ -243,6 +264,75 @@ fn main() {
                 let pts: Vec<String> = o.points.iter().map(|p| format!("({}, {})", p[0], p[1])).collect();
                 println!("# {}: {} points in ({}, {})", o.view, o.points.len(), o.axes[0], o.axes[1]);
                 println!("_{} = [{}]", o.view, pts.join(", "));
+            }
+        }
+        "regions" => {
+            if !(0.0..=1.0).contains(&region_opts.min_share) || region_opts.merge < 0.0 {
+                usage_err("--min must be between 0 and 1, and --merge 0 or more");
+            }
+            region_opts.tol = tol;
+            if let Some(v) = &view {
+                refs.view(v).unwrap_or_else(|e| fail(2, &e));
+            }
+            let mut found = refs.regions(&region_opts).unwrap_or_else(|e| fail(2, &e));
+            if let Some(dir) = out.as_deref() {
+                std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(2, &format!("cannot create {}: {e}", dir.display())));
+                for (name, image) in &found.labels {
+                    let p = dir.join(format!("{name}_regions.png"));
+                    std::fs::write(&p, png_bytes(image)).unwrap_or_else(|e| fail(2, &format!("cannot write {}: {e}", p.display())));
+                }
+            }
+            if let Some(v) = &view {
+                found.views.retain(|r| &r.view == v);
+                found.shifted.retain(|s| &s.view == v || &s.other == v);
+            }
+            if as_json {
+                return json(&found);
+            }
+            let tag = |c: usize| format!("c{c} {}", found.colours[c].hex);
+            println!("colours (share of the subject over all views): {}", found.colours.iter().map(|c| format!("{} {:.1}%", tag(c.id), c.share * 100.0)).collect::<Vec<_>>().join("   "));
+            for v in &found.views {
+                println!("{} ({}, {}): {} region(s)", v.view, v.axes[0], v.axes[1], v.regions.len());
+                for (i, r) in v.regions.iter().enumerate() {
+                    println!(
+                        "  {:<11} {:>5.1}%  {} {}..{}  {} {}..{}  centre ({}, {})",
+                        tag(r.colour),
+                        r.share * 100.0,
+                        v.axes[0],
+                        r.lo[0],
+                        r.hi[0],
+                        v.axes[1],
+                        r.lo[1],
+                        r.hi[1],
+                        r.centre[0],
+                        r.centre[1]
+                    );
+                    if !r.outline.is_empty() {
+                        let pts: Vec<String> = r.outline.iter().map(|p| format!("({}, {})", p[0], p[1])).collect();
+                        println!("  _{}_c{}_{} = [{}]", v.view, r.colour, i, pts.join(", "));
+                    }
+                }
+            }
+            if !found.skipped.is_empty() {
+                println!("skipped (camera not along an axis): {}", found.skipped.join(", "));
+            }
+            if !found.shifted.is_empty() {
+                println!("same colour, different place (the area may be hidden from one of the two views; if it is not, the views disagree):");
+            }
+            for s in &found.shifted {
+                println!(
+                    "  {}: {} has it at {} {}..{}, {} at {} {}..{} ({} apart)",
+                    tag(s.colour),
+                    s.view,
+                    s.axis,
+                    s.span[0],
+                    s.span[1],
+                    s.other,
+                    s.axis,
+                    s.other_span[0],
+                    s.other_span[1],
+                    s.apart
+                );
             }
         }
         "hull" => {

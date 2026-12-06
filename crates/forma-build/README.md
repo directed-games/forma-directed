@@ -83,6 +83,7 @@ forma-ref measure refs/ --longest 10          # proportions, and whether the vie
 forma-ref outline refs/ --view top --longest 10
 forma-ref grid    refs/ --longest 10 --out grids/   # each picture under a grid in model coordinates
 forma-ref hull    refs/ --longest 10 --out hull.forma
+forma-ref regions refs/ --longest 10 --out labels/  # paint, dark and glass areas in model coordinates
 forma-ref compare refs/ ship.forma --longest 10 --out review/ --min-iou 0.9
 forma-ref texture refs/ ship.forma --longest 10 --out textured/   # paint the references onto the model
 ```
@@ -127,6 +128,29 @@ only (8/16-bit gray, RGB, palette, alpha; not interlaced).
   mirroring. It warns when a view disagrees with the others, looks turned a quarter turn, or is
   an unmirrored copy of its opposite. Generated multi-view images are often inconsistent; this
   is where you find out, before modelling.
+  It also says where the views contradict each other. A point of the subject shows in every
+  view, so each pixel of a silhouette needs some depth behind it at which all the other views
+  show the subject too. The pieces of a silhouette with no such depth are listed in model
+  coordinates, with their share of the outline and the views that rule them out
+  (`back: shows the subject at x 0.05..1, z 0.55..1 (21.6% of its outline), but the front view
+  leaves no room for it`). No solid can match every view there, so decide which view to follow
+  before modelling that part. Views may differ by 1% of the longest side before anything is
+  reported, and only what the silhouettes prove is reported: two views that place a feature
+  differently are not flagged when a third leaves room for both readings. `--json` carries the
+  list as `contradictions`.
+- **`regions`** reads what is inside the outlines. All views are split in one shared palette
+  (at most `--colours`, default 6; colours closer than `--merge` are one colour, with
+  brightness counted at 60% so the lit and the shaded side of one paint stay together), and
+  every connected area of one colour covering at least `--min` of its silhouette (default
+  0.003) is listed per view with its box and centre in model coordinates: where a paint band
+  starts and ends, how large a dark recess is. `--outlines` adds each area as a polygon ready
+  for `extrude2d`; `--out DIR` writes `DIR/<view>_regions.png`, the view redrawn in its palette
+  colours, to check the split by eye.
+  It ends with the colours that two views show at different places along the axis they share
+  (`c2 #985e48: left has it at y 1.85..2.56, top at y 0.91..1.66 (0.92 apart)`), nearest first.
+  Such an area may simply be hidden from one of the two views; when it is not, the views
+  disagree about where it is and one has to be chosen. Views lit very differently can give one
+  paint two palette colours; raise `--merge` when that happens.
 - **`outline`** traces each silhouette into a polygon in model coordinates (x and y centred on
   the origin, z from 0), simplified to `--tol` (share of the silhouette's longer side, default
   0.004), printed as a Forma list to paste into `extrude2d`.
