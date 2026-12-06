@@ -2456,6 +2456,9 @@ impl<'a> Parser<'a> {
                     return Err(format!("{ctx}: fillet must be a positive number"));
                 }
                 let fillet = fillet.filter(|r| *r > 0.0);
+                if fillet.is_none() && (kw.contains_key("segs") || kw.contains_key("segments")) {
+                    return Err(format!("{ctx}: segs sets the strips of a seam blend and needs fillet=r (r > 0)"));
+                }
                 let fillet_segs = whole_count(
                     kw.get("segs").or_else(|| kw.get("segments")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(6.0),
                     &ctx,

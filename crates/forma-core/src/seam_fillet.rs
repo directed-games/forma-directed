@@ -295,6 +295,42 @@ fn ring(
 /// boolean occasionally trips on one particular ring; a marginally different one then succeeds.
 const ATTEMPTS: &[(f64, f64)] = &[(0.25, 1.0), (0.5, 1.0), (0.25, 1.004), (0.1, 0.996), (0.6, 1.008)];
 
+/// Does the fillet cross-section of every seam edge land on the two faces it blends?
+///
+/// The ring is built from the seam edges alone, so nothing stops it from reaching past the end of
+/// a narrow face or through a thin wall, where a union would leave a flange in mid-air and a
+/// difference a gouge. Checked at every edge midpoint against `solid`, the mesh before this blend:
+/// a concave blend adds material, so the parts of its ring that are meant to be buried (both wall
+/// ends and the point behind the corner) must be inside the solid; a convex blend removes material
+/// inside the corner, so the surface just under each tangent point must be solid.
+///
+/// A probe may miss the solid by up to `FIT_SLACK` radii: on a curved surface, or where a face
+/// ends just past the tangent point, the buried wall surfaces by a few percent of the radius,
+/// which leaves a sliver too small to see. More than that is reported as a radius that does not fit.
+fn section_fits(solid: &Surface, verts: &[Vec3], lp: &[SeamEdge], radius: f64, segs: usize, wall_ext: f64, concave: bool) -> bool {
+    let inside = |p: Vec3| crate::spatial::point_inside_triangles(solid.tris.iter().map(|t| t.0), p) || solid.within(p, FIT_SLACK * radius);
+    lp.iter().all(|e| {
+        let mid = (verts[e.from] + verts[e.to]) * 0.5;
+        if concave {
+            section(e, radius, segs, wall_ext).is_some_and(|s| [s[0], s[segs], s[segs + 1]].into_iter().all(|off| inside(mid + off)))
+        } else {
+            let half = e.d[0].dot(e.d[1]).clamp(-1.0, 1.0).acos() * 0.5;
+            let bis = (e.d[0] + e.d[1]).normalized();
+            if half < 5e-4 || bis.len_sq() < 1e-12 {
+                return false;
+            }
+            let center = bis * (radius / half.sin());
+            e.d.iter().all(|d| {
+                let tangent = *d * (radius / half.tan());
+                inside(mid + tangent + (center - tangent) * 0.1)
+            })
+        }
+    })
+}
+
+/// How far outside the solid, in radii, a buried point of the blend's cross-section may lie.
+const FIT_SLACK: f64 = 0.2;
+
 fn is_closed_manifold(m: &PolyMesh) -> bool {
     let inv = crate::MeshInvariants::compute(m);
     inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0
@@ -323,15 +359,24 @@ pub fn fillet_seam(
             .filter(|e| (result.verts[e.to] - result.verts[e.from]).len() >= min_len)
             .collect();
         if lp.len() < 3 {
-            continue;
+            // Skipping the loop would hand back the plain boolean as if it had been rounded.
+            return Err(format!(
+                "fillet: radius {radius} is too large for this seam: its edges are shorter than a twentieth of the radius; use a smaller radius"
+            ));
         }
         let convex = lp.iter().filter(|e| e.convex).count();
         if convex != 0 && convex != lp.len() {
             return Err("fillet: the seam mixes convex and concave edges".into());
         }
         let op = if convex == 0 { BoolOp::Union } else { BoolOp::Difference };
+        let solid = Surface::new(&out);
         let mut done = None;
+        let mut fits = false;
         for &(wall_ext, scale) in ATTEMPTS {
+            if !section_fits(&solid, &result.verts, &lp, radius * scale, segs, wall_ext, convex == 0) {
+                continue;
+            }
+            fits = true;
             let tool = ring(result, &lp, radius * scale, segs, wall_ext, op_id)?;
             if let Ok(m) = boolean_op(&out, &tool, op, Some("fillet"), op_id) {
                 if is_closed_manifold(&m) {
@@ -341,7 +386,13 @@ pub fn fillet_seam(
             }
         }
         out = done.ok_or_else(|| {
-            format!("fillet: radius {radius} could not be applied cleanly to this seam; try a smaller radius or fewer segs")
+            if fits {
+                format!("fillet: radius {radius} could not be applied cleanly to this seam; try a smaller radius or fewer segs")
+            } else {
+                format!(
+                    "fillet: radius {radius} does not fit this seam: the blend would reach past a face it has to land on, or through a thin wall; use a smaller radius"
+                )
+            }
         })?;
     }
     Ok(out)
