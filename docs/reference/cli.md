@@ -57,17 +57,19 @@ One PNG from a free camera, for comparing a model against a reference image from
 | `--camera ortho\|persp` | `ortho` | Projection. |
 | `--yaw <deg>` | `45` | Where the camera stands around the Z axis: `0` on -Y looking toward +Y (front), `90` on -X, `180` on +Y (back). |
 | `--pitch <deg>` | `55` | Elevation above the horizon: `0` level, `90` straight down. |
-| `--size <px>` / `--width <px>` `--height <px>` | `768` | Image size, up to 4096. |
+| `--size <px>` / `--width <px>` `--height <px>` | `768` | Image size, 16 to 4096. |
 | `--target <x,y,z>` | framed centre | Point the camera looks at. |
 | `--fit <factor>` | `1.1` | Margin around the model when the view is framed automatically. |
 | `--ortho-scale <units>` | fits the model | World units across the longer image side (`ortho`). |
-| `--fov <deg>` / `--distance <units>` | `35` / fits the model | Vertical field of view and camera distance from the target (`persp`). |
+| `--fov <deg>` / `--distance <units>` | `35` / fits the model | Vertical field of view (1 to 170) and camera distance from the target (`persp`). |
 | `--sun camera-left\|<x,y,z>` | `camera-left` | Direction toward the sun. `camera-left` turns with the camera. |
 | `--sun-color <r,g,b>` `--sun-strength <w>` `--sun-angle <deg>` | `1,0.82,0.58` / `4.5` / `5` | Sun colour, irradiance and disc size (wider = softer shadows). |
 | `--shadows true\|false` | `true` | Sun shadows. |
 | `--sky <r,g,b>` `--sky-strength <s>` | `0.62,0.74,0.95` / `0.9` | Background and fill light. |
 | `--ground none\|<r,g,b>` `--ground-z <z>` | `none` / lowest point | Infinite ground plane that receives shadows. |
 | `--exposure <stops>` `--ss <1..4>` | `0` / `2` | Exposure and supersampling per axis. |
+
+Values outside these ranges are errors, as is an option that cannot take effect: `--distance` with `ortho`, `--ortho-scale` with `persp`, `--ground-z` without `--ground`. In `persp` the picture is cut off just in front of the camera (a ten-thousandth of the scene's diagonal). Vertex colours (`vcolor`) tint the material, and `--scene` draws `inst()` copies as well as named parts.
 
 Automatic framing changes when the model's bounds change. To keep the framing identical from one run to the next, pass `--target` together with `--ortho-scale` (or `--distance` for `persp`). With `--scene` every named part is drawn; without it, the last modified part. The default material is close to the default sky colour, so give parts a `mat(...)` or change `--sky` when the outline matters.
 

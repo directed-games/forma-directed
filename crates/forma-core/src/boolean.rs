@@ -3969,7 +3969,7 @@ pub fn check_shell_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCh
 }
 
 /// Shell id of every vertex: vertices joined through faces share an id (union-find).
-fn vertex_shell_ids(mesh: &PolyMesh) -> Vec<u32> {
+pub(crate) fn vertex_shell_ids(mesh: &PolyMesh) -> Vec<u32> {
     fn find(parent: &mut [u32], mut x: u32) -> u32 {
         while parent[x as usize] != x {
             let gp = parent[parent[x as usize] as usize];

@@ -813,9 +813,10 @@ fn loft_ruled(
 /// Rings sampled between two neighbouring sections of a smooth loft, counting the upper section.
 const SMOOTH_LOFT_RINGS_PER_SPAN: usize = 6;
 
-/// Loft through the sections. With `smooth`, the wall follows a clamped cubic B-spline along Z
-/// that passes through every section (quadratic for 3 sections) instead of running straight from
-/// one section to the next; `SMOOTH_LOFT_RINGS_PER_SPAN` rings are sampled per span. Each section
+/// Loft through the sections. With `smooth`, each column of the wall is a monotone cubic along Z
+/// that passes through every section instead of running straight from one section to the next:
+/// it flattens where the outline stops growing or shrinking and never leaves the range of the two
+/// sections it runs between. `SMOOTH_LOFT_RINGS_PER_SPAN` rings are sampled per span. Each section
 /// ring itself is unchanged. With fewer than 3 sections there is nothing to smooth.
 pub fn make_loft_ex(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, smooth: bool, op_id: u32) -> Result<PolyMesh, String> {
     if !smooth || sections.len() < 3 {

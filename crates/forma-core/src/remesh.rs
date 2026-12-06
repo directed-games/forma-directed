@@ -468,7 +468,9 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
 
     out.ensure_outward_winding();
     // Two-pass damped surface-normal volume calibration to match input volume with zero topology change.
-    let target_vol = mesh.signed_volume().abs();
+    // The shells of a group() may overlap, and the signed volume counts the overlap once per shell:
+    // calibrating to it would inflate the fused surface. There is no cheap exact target then.
+    let target_vol = if mesh.assembly && crate::boolean::has_overlapping_components(mesh) { 0.0 } else { mesh.signed_volume().abs() };
     let vol_cal_gain: f64 = 0.9641;
     let vol_cal_gain2: f64 = 0.9641;
     if target_vol > 1e-6 {

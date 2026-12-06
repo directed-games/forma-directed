@@ -921,6 +921,36 @@ impl PolyMesh {
         }
     }
 
+    /// The mesh as one mesh per shell (faces joined through shared vertices), in order of each
+    /// shell's first face. Every piece keeps the materials and settings of the whole; none is a
+    /// `group()`. A mesh with one shell comes back as a single copy.
+    pub fn split_shells(&self) -> Vec<PolyMesh> {
+        let ids = crate::boolean::vertex_shell_ids(self);
+        let mut order: Vec<u32> = Vec::new();
+        for f in &self.faces {
+            if let Some(&v) = f.verts.first() {
+                if !order.contains(&ids[v]) {
+                    order.push(ids[v]);
+                }
+            }
+        }
+        if order.len() <= 1 {
+            let mut one = self.clone();
+            one.assembly = false;
+            return vec![one];
+        }
+        order
+            .into_iter()
+            .map(|id| {
+                let mut part = self.clone();
+                part.assembly = false;
+                part.faces.retain(|f| f.verts.first().is_some_and(|&v| ids[v] == id));
+                part.compact_unused_verts();
+                part
+            })
+            .collect()
+    }
+
     pub fn tag_histogram(&self) -> BTreeMap<String, usize> {
         let mut map = BTreeMap::new();
         for f in &self.faces {

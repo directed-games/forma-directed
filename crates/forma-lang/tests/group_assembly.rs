@@ -165,3 +165,64 @@ fn ops_that_need_a_boolean_say_so_for_a_group() {
         assert!(e.contains("group() assembly"), "{op}: {e}");
     }
 }
+
+/// Found in review: bevel welded the coincident corners of two members that touch into one
+/// non-manifold shell (NM=4), and fillet, shell and solidify rejected members that overlap.
+#[test]
+fn surface_ops_work_on_each_member_of_a_group() {
+    let (s, _) = run_strict("g = group(box(1, 1, 1), box(1, 1, 1) | move(1, 0, 0)) | bevel(\"all\", 0.05)
+one = box(1, 1, 1) | bevel(\"all\", 0.05)
+");
+    let (g, one) = (s.get_part("g").unwrap(), s.get_part("one").unwrap());
+    assert!(g.assembly);
+    assert_eq!(g.split_shells().len(), 2);
+    assert_eq!((g.verts.len(), g.faces.len()), (2 * one.verts.len(), 2 * one.faces.len()));
+    assert!((g.signed_volume() - 2.0 * one.signed_volume()).abs() < 1e-9);
+    for op in ["fillet(\"all\", 0.05)", "shell(0.05)", "solidify(0.05)"] {
+        let (s, _) = run_strict(&format!("g = group(box(1, 1, 1), box(1, 1, 1) | move(0.5, 0, 0)) | {op}
+one = box(1, 1, 1) | {op}
+"));
+        let (g, one) = (s.get_part("g").unwrap(), s.get_part("one").unwrap());
+        assert!(g.assembly, "{op}");
+        assert!((g.signed_volume() - 2.0 * one.signed_volume()).abs() < 1e-9, "{op}: {} vs 2 x {}", g.signed_volume(), one.signed_volume());
+    }
+}
+
+/// Found in review: `inst()` tested a group prototype as one shell and refused members that overlap.
+#[test]
+fn a_group_can_be_instanced() {
+    let (s, _) = run_strict(&format!("{TWO_OVERLAPPING}_g = group(_a, _b)
+inst(_g, at=[(0, 0, 0), (5, 0, 0)], name=\"pair\")
+"));
+    assert_eq!(s.total_instance_count(), 2);
+}
+
+/// Found in review: the remesh volume target summed the shells, counting their overlap twice, so
+/// the fused surface was inflated towards the sum.
+#[test]
+fn remeshing_overlapping_members_does_not_inflate_them() {
+    let (s, _) = run_strict("g = group(sphere(1), sphere(1) | move(1, 0, 0)) | remesh(0.1)
+u = sphere(1) | add(sphere(1) | move(1, 0, 0))
+");
+    let (g, u) = (s.get_part("g").unwrap().signed_volume(), s.get_part("u").unwrap().signed_volume());
+    assert!(g <= u * 1.01 && g > u * 0.97, "remeshed group {g}, union {u}");
+}
+
+/// Found in review: a negative bevel width returned the mesh unchanged without a word, and
+/// `box_uv(mesh)` was listed as a function but had no function form.
+#[test]
+fn a_bevel_width_that_cannot_cut_is_reported_and_box_uv_has_a_function_form() {
+    let e = err_strict("p = box(1, 1, 1) | bevel(\"all\", -0.1)
+");
+    assert!(e.contains("width must be greater than 0"), "{e}");
+    let (s, obs) = run_strict("p = box(1, 1, 1) | bevel(\"all\", 0)
+");
+    assert_eq!(s.get_part("p").unwrap().faces.len(), 6);
+    assert!(obs.text.contains("the mesh is unchanged"), "{}", obs.text);
+    let (s, _) = run_strict("p = box_uv(box(1, 1, 1))
+q = box(1, 1, 1) | box_uv()
+");
+    let (p, q) = (s.get_part("p").unwrap(), s.get_part("q").unwrap());
+    assert!(p.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+    assert_eq!(p.faces.iter().map(|f| f.uvs.to_vec()).collect::<Vec<_>>(), q.faces.iter().map(|f| f.uvs.to_vec()).collect::<Vec<_>>());
+}

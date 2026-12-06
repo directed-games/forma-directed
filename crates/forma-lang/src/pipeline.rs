@@ -2008,7 +2008,7 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
-            | "unwrap" | "uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot" => {
+            | "unwrap" | "uv" | "box_uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -2410,6 +2410,27 @@ impl<'a> Parser<'a> {
         // A group() stays a group through ops that rebuild the mesh shell by shell (bevel,
         // subsurf, decimate, ...). Remeshing fuses the shells into one surface, so it does not.
         let was_group = mesh.assembly;
+        // These rebuild a solid's surface and assume one closed shell: on a whole group, bevel welds
+        // members that touch into one non-manifold shell, and fillet, shell and solidify reject
+        // members that overlap. Each member is worked on its own and the group put back together.
+        if was_group && matches!(op_name, "bevel" | "fillet" | "shell" | "solidify") {
+            let shells = mesh.split_shells();
+            if shells.len() > 1 {
+                let mut out: Option<PolyMesh> = None;
+                for shell in shells {
+                    let done = self
+                        .apply_pipe_op_inner(shell, op_name, pos.clone(), kw.clone(), line)
+                        .map_err(|err| attach_topic_usage_hint(op_name, err))?;
+                    match &mut out {
+                        None => out = Some(done),
+                        Some(acc) => acc.append_mesh(&done),
+                    }
+                }
+                let mut out = out.unwrap_or(mesh);
+                out.assembly = true;
+                return Ok(out);
+            }
+        }
         let mut out = self
             .apply_pipe_op_inner(mesh, op_name, pos, kw, line)
             .map_err(|err| attach_topic_usage_hint(op_name, err))?;
@@ -2519,6 +2540,12 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
+                if !w.is_finite() || w < 0.0 {
+                    return Err(format!("{ctx}: width must be greater than 0, got {w}"));
+                }
+                if w <= 1e-7 {
+                    self.scene.push_warning(format!("bevel: width {w} is too small to cut; the mesh is unchanged"));
+                }
                 let (out, warn) = forma_core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warn {

@@ -1162,9 +1162,13 @@ impl Scene {
                     reason: format!("zero or negligible volume instance prototype (vol={:.3e})", inv.signed_volume),
                 });
             }
-            if let OverlapCheck::Overlap =
+            // The shells of a group() may overlap on purpose, as they may in a named part.
+            let self_ix = if proto.assembly {
+                crate::boolean::check_shell_self_intersections(&proto, crate::boolean::SELF_INTERSECTION_BUDGET)
+            } else {
                 crate::boolean::check_self_intersections(&proto, crate::boolean::SELF_INTERSECTION_BUDGET)
-            {
+            };
+            if let OverlapCheck::Overlap = self_ix {
                 return Err(SceneError::InvariantViolation {
                     part: name,
                     reason: "self-intersecting instance prototype".into(),
