@@ -250,6 +250,25 @@ pub fn trace_outline(mask: &Mask) -> Vec<(f64, f64)> {
     pts
 }
 
+/// Holes of the largest piece, each as a closed polygon on pixel corners, largest first. A hole is
+/// background the piece encloses on all four sides; holes under `min_area` pixels are left out.
+pub fn trace_holes(mask: &Mask, min_area: usize) -> Vec<Vec<(f64, f64)>> {
+    let m = mask.largest_component();
+    let background = Mask { w: m.w, h: m.h, px: m.px.iter().map(|p| !*p).collect() };
+    let (labels, comps) = background.components();
+    let mut holes: Vec<(usize, Vec<(f64, f64)>)> = Vec::new();
+    for (i, c) in comps.iter().enumerate() {
+        let open = c.bbox[0] == 0 || c.bbox[1] == 0 || c.bbox[2] == m.w || c.bbox[3] == m.h;
+        if open || c.area < min_area {
+            continue;
+        }
+        let piece = Mask { w: m.w, h: m.h, px: labels.iter().map(|l| *l == i as u32 + 1).collect() };
+        holes.push((c.area, trace_outline(&piece)));
+    }
+    holes.sort_by_key(|h| std::cmp::Reverse(h.0));
+    holes.into_iter().map(|h| h.1).collect()
+}
+
 /// Douglas-Peucker on a closed polygon: drop points closer than `tol` to the simplified outline.
 pub fn simplify_closed(pts: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
     let n = pts.len();

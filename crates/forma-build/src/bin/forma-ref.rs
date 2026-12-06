@@ -17,7 +17,7 @@ USAGE:
   forma-ref measure REFS [--json]
   forma-ref outline REFS [--view NAME] [--tol F] [--json]
   forma-ref grid    REFS --out DIR [--view NAME] [--step F]
-  forma-ref hull    REFS [--tol F] [--out FILE]
+  forma-ref hull    REFS [--tol F] [--out FILE] [--json]
   forma-ref compare REFS SCRIPT [--out DIR] [--min-iou F] [--no-strict] [--json]
   forma-ref texture REFS SCRIPT --out DIR [--size N] [--unlit] [--no-strict]
 
@@ -30,7 +30,10 @@ COMMANDS:
   outline  each silhouette as a polygon in model coordinates, ready to paste into extrude2d
   grid     each reference picture under a grid ruled in model coordinates (DIR/<view>_grid.png),
            for reading where a step, chamfer or panel line starts and ends; red lines pass through 0
-  hull     a Forma script: the intersection of the extruded top, side and front outlines
+  hull     a Forma script: the intersection of the extruded top, side and front outlines,
+           with openings cut through. Views at other angles (45 degrees, from above) carve it
+           further: each is fitted to the solid and intersected; one that contradicts the
+           others is left out with a warning. --json adds how each angled view was placed
   compare  per-view silhouette overlap of the model (IoU, 1 = identical), with the places it
            is missing or has extra material in model coordinates; --out DIR writes sheet.png
            (one row per view: reference, model, difference; red = missing, blue = extra)
@@ -243,10 +246,17 @@ fn main() {
             }
         }
         "hull" => {
-            let script = refs.hull_script(tol).unwrap_or_else(|e| fail(2, &e));
+            let hull = refs.hull(tol).unwrap_or_else(|e| fail(2, &e));
+            for [view, why] in &hull.skipped {
+                eprintln!("WARN: view '{view}' was not used: {why}");
+            }
             match &out {
-                Some(p) => std::fs::write(p, &script).unwrap_or_else(|e| fail(2, &format!("cannot write {}: {e}", p.display()))),
-                None => print!("{script}"),
+                Some(p) => std::fs::write(p, &hull.script).unwrap_or_else(|e| fail(2, &format!("cannot write {}: {e}", p.display()))),
+                None if as_json => json(&hull),
+                None => print!("{}", hull.script),
+            }
+            if out.is_some() && as_json {
+                json(&hull);
             }
         }
         _ => {

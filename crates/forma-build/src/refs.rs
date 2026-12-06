@@ -12,11 +12,13 @@
 //!
 //! - [`RefSet::measure`]: the subject's proportions, solved across every view, and how well the
 //!   views agree with each other;
-//! - [`RefSet::outline`] / [`RefSet::hull_script`]: each silhouette as a polygon in model
-//!   coordinates, and a Forma script that intersects them into a first solid;
+//! - [`RefSet::outline`] / [`RefSet::hull`]: each silhouette as a polygon in model coordinates
+//!   (with its holes), and a Forma script that intersects them into a first solid. Views that do
+//!   not look along an axis (a 45-degree corner view) carve that solid further: their scale and
+//!   position are fitted, see [`RefSet::place`];
 //! - [`RefSet::compare`]: per-view silhouette overlap of a model, with the places it is missing
 //!   or has extra material given in model coordinates.
-use crate::mask::{iou, signed_area2, simplify_closed, trace_outline, Mask};
+use crate::mask::{iou, signed_area2, simplify_closed, trace_holes, trace_outline, Mask};
 use crate::png;
 use forma_core::math::Vec3;
 use forma_core::view::{png_bytes, render_view, ViewImage, ViewOpts};
@@ -455,27 +457,47 @@ impl RefSet {
             _ => return Err(format!("view '{name}': size unknown; add a second view")),
         };
         let (w, h) = (v.mask.w as f64, v.mask.h as f64);
-        let traced = simplify_closed(&trace_outline(&v.mask), tol.max(0.0) * w.max(h));
+        let px_tol = tol.max(0.0) * w.max(h);
         // X and Y are centred on the origin; Z starts at 0.
         let place = |axis: (usize, f64), t: f64, len: f64| axis.1 * t * len + if axis.0 == 2 { len / 2.0 } else { 0.0 };
-        let mut pts: Vec<(f64, f64)> = traced.iter().map(|p| (place(ax[0], p.0 / w - 0.5, sa), place(ax[1], 0.5 - p.1 / h, sb))).collect();
         let mut axes = [ax[0].0, ax[1].0];
-        if axes[0] > axes[1] {
+        let swap = axes[0] > axes[1];
+        if swap {
             axes.swap(0, 1);
-            pts.iter_mut().for_each(|p| *p = (p.1, p.0));
         }
-        if signed_area2(&pts) < 0.0 {
-            pts.reverse();
-        }
-        if pts.len() < 3 {
+        let to_model = |traced: &[(f64, f64)]| -> Vec<[f64; 2]> {
+            let mut pts: Vec<(f64, f64)> = traced.iter().map(|p| (place(ax[0], p.0 / w - 0.5, sa), place(ax[1], 0.5 - p.1 / h, sb))).collect();
+            if swap {
+                pts.iter_mut().for_each(|p| *p = (p.1, p.0));
+            }
+            if signed_area2(&pts) < 0.0 {
+                pts.reverse();
+            }
+            pts.iter().map(|p| [round4(p.0), round4(p.1)]).collect()
+        };
+        let points = to_model(&simplify_closed(&trace_outline(&v.mask), px_tol));
+        if points.len() < 3 {
             return Err(format!("view '{name}': the silhouette is too small to trace"));
         }
-        Ok(Outline { view: name.to_string(), axes: [AXES[axes[0]], AXES[axes[1]]], points: pts.iter().map(|p| [round4(p.0), round4(p.1)]).collect() })
+        let holes = silhouette_holes(&v.mask, px_tol).iter().map(|h| to_model(h)).collect();
+        Ok(Outline { view: name.to_string(), axes: [AXES[axes[0]], AXES[axes[1]]], points, holes })
     }
 
-    /// A Forma-Pipe script whose part `hull` is the intersection of the extruded top, side and
-    /// front outlines (the visual hull): the largest solid consistent with those silhouettes.
+    /// The script of [`RefSet::hull`].
     pub fn hull_script(&self, tol: f64) -> Result<String, String> {
+        self.hull(tol).map(|h| h.script)
+    }
+
+    /// A Forma-Pipe script whose part `hull` is the intersection of the extruded outlines (the
+    /// visual hull): the largest solid consistent with those silhouettes.
+    ///
+    /// The top, side and front outlines make the first solid. Every view that does not look along
+    /// an axis then carves it: the view is placed on the solid so far ([`RefSet::place`]), its
+    /// outline is extruded along its camera direction and intersected. A view is left out, with
+    /// the reason, when it does not fit the others (more than `MAX_OUTSIDE` of its silhouette
+    /// outside the solid), when the cut fails, or when the cut would remove material an axis view
+    /// shows.
+    pub fn hull(&self, tol: f64) -> Result<Hull, String> {
         let size = self.size();
         let (Some(sx), Some(sy), Some(sz)) = (size[0], size[1], size[2]) else {
             return Err("a hull needs views along at least two different axes (for example front and top)".into());
@@ -489,7 +511,16 @@ impl RefSet {
                 })
             })
         };
-        let poly = |o: &Outline| o.points.iter().map(|p| format!("({}, {})", num(p[0]), num(p[1]))).collect::<Vec<_>>().join(", ");
+        let ring = |pts: &[[f64; 2]]| format!("[{}]", pts.iter().map(|p| format!("({}, {})", num(p[0]), num(p[1]))).collect::<Vec<_>>().join(", "));
+        // The arguments of `extrude2d`: the outline, the two ends, and the holes if there are any.
+        let prism = |o: &Outline, z0: f64, z1: f64| {
+            let holes = if o.holes.is_empty() {
+                String::new()
+            } else {
+                format!(", holes=[{}]", o.holes.iter().map(|h| ring(h)).collect::<Vec<_>>().join(", "))
+            };
+            format!("extrude2d({}, {}, {}{holes})", ring(&o.points), num(z0), num(z1))
+        };
         let mut lines = vec![
             "# Visual hull of the reference outlines, written by `forma-ref hull`.".to_string(),
             format!("# Convention: {CONVENTION}."),
@@ -498,27 +529,214 @@ impl RefSet {
         let mut parts = Vec::new();
         if let Some(v) = pick([0, 1]) {
             let o = self.outline(&v.name, tol)?;
-            lines.push(format!("_xy = extrude2d([{}], {}, {})  # {}", poly(&o), num(-0.1 * sz), num(1.1 * sz), v.name));
+            lines.push(format!("_xy = {}  # {}", prism(&o, -0.1 * sz, 1.1 * sz), v.name));
             parts.push("_xy");
         }
         if let Some(v) = pick([1, 2]) {
             let o = self.outline(&v.name, tol)?;
-            lines.push(format!("_yz = extrude2d([{}], {}, {}) | rot(90, 0, 0) | rot(0, 0, 90)  # {}", poly(&o), num(-0.6 * sx), num(0.6 * sx), v.name));
+            lines.push(format!("_yz = {} | rot(90, 0, 0) | rot(0, 0, 90)  # {}", prism(&o, -0.6 * sx, 0.6 * sx), v.name));
             parts.push("_yz");
         }
         if let Some(v) = pick([0, 2]) {
             let o = self.outline(&v.name, tol)?;
-            lines.push(format!("_xz = extrude2d([{}], {}, {}) | rot(90, 0, 0)  # {}", poly(&o), num(-0.6 * sy), num(0.6 * sy), v.name));
+            lines.push(format!("_xz = {} | rot(90, 0, 0)  # {}", prism(&o, -0.6 * sy, 0.6 * sy), v.name));
             parts.push("_xz");
         }
         if parts.len() < 2 {
             return Err("a hull needs views along at least two different axes (for example front and top)".into());
         }
-        let rest: String = parts[1..].iter().map(|p| format!(" | intersect({p})")).collect();
-        lines.push(format!("hull = {}{rest}", parts[0]));
-        let mut text = lines.join("\n");
-        text.push('\n');
-        Ok(text)
+        let mut parts: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+        let script = |lines: &[String], parts: &[String]| {
+            let rest: String = parts[1..].iter().map(|p| format!(" | intersect({p})")).collect();
+            format!("{}\nhull = {}{rest}\n", lines.join("\n"), parts[0])
+        };
+        let angled: Vec<&RefView> = self.views.iter().filter(|v| v.axes().is_none()).collect();
+        let (mut carved_by, mut skipped) = (Vec::new(), Vec::new());
+        if angled.is_empty() {
+            return Ok(Hull { script: script(&lines, &parts), carved_by, skipped });
+        }
+
+        let build = |src: &str| -> Result<PolyMesh, String> {
+            let mut scene = forma_core::Scene::new();
+            forma_lang::eval_script(&mut scene, forma_lang::Dialect::Pipe, src)?;
+            let mesh = scene.get_part("hull").map_err(|e| e.to_string())?;
+            if !forma_core::MeshInvariants::compute(mesh).watertight {
+                return Err("the result is not a closed solid".into());
+            }
+            Ok((**mesh).clone())
+        };
+        // Share of each axis view's silhouette that the solid does not cover.
+        let uncovered = |m: &PolyMesh| -> Result<Vec<(String, f64)>, String> {
+            let c = self.compare(&[m], None)?;
+            Ok(c.views.into_iter().filter(|s| self.view(&s.name).is_ok_and(|v| v.axes().is_some())).map(|s| (s.name, s.missing)).collect())
+        };
+        let mut solid = build(&script(&lines, &parts))?;
+        let before = uncovered(&solid)?;
+        for v in angled {
+            let p = self.place(&v.name, &[&solid])?;
+            if p.outside > MAX_OUTSIDE {
+                skipped.push([
+                    v.name.clone(),
+                    format!("{:.1}% of its silhouette lies outside what the other views allow; check its yaw and pitch", p.outside * 100.0),
+                ]);
+                continue;
+            }
+            // Seen at an angle most edges run diagonally across the pixels, as staircases a pixel
+            // high: anything under 1.5 pixels is the staircase, not the subject.
+            let px_tol = (tol.max(0.0) * v.mask.w.max(v.mask.h) as f64).max(1.5);
+            // Camera-plane coordinates: image right and image up, in model units from the origin.
+            let to_plane = |traced: &[(f64, f64)]| -> Vec<[f64; 2]> {
+                let mut pts: Vec<(f64, f64)> = traced.iter().map(|q| (p.corner[0] + q.0 / p.px_per_unit, p.corner[1] - q.1 / p.px_per_unit)).collect();
+                if signed_area2(&pts) < 0.0 {
+                    pts.reverse();
+                }
+                pts.iter().map(|q| [round4(q.0), round4(q.1)]).collect()
+            };
+            let outline = Outline {
+                view: v.name.clone(),
+                axes: ['u', 'v'],
+                points: to_plane(&simplify_closed(&trace_outline(&v.mask), px_tol)),
+                holes: silhouette_holes(&v.mask, px_tol).iter().map(|hole| to_plane(hole)).collect(),
+            };
+            if outline.points.len() < 3 {
+                skipped.push([v.name.clone(), "its silhouette is too small to trace".into()]);
+                continue;
+            }
+            // Long enough to pass through the solid wherever it lies along the camera direction.
+            let bb = solid.aabb();
+            let reach = 1.05 * bb.min.len().max(bb.max.len()) + 1e-6;
+            let name = format!("_a{}", carved_by.len() + 1);
+            // `extrude2d` draws in XY and extrudes along Z; these two turns bring X to image
+            // right, Y to image up and Z toward the camera.
+            let line = format!(
+                "{name} = {} | rot({}, 0, 0) | rot(0, 0, {})  # {}: yaw {} pitch {}, {} px per unit, overlap {:.3}",
+                prism(&outline, -reach, reach),
+                num(90.0 - v.pitch),
+                num(-v.yaw),
+                v.name,
+                num(v.yaw),
+                num(v.pitch),
+                num(p.px_per_unit),
+                p.iou
+            );
+            let (mut next_lines, mut next_parts) = (lines.clone(), parts.clone());
+            next_lines.push(line);
+            next_parts.push(name);
+            let cut = match build(&script(&next_lines, &next_parts)) {
+                Ok(m) => m,
+                Err(e) => {
+                    skipped.push([v.name.clone(), format!("cutting with it failed: {e}")]);
+                    continue;
+                }
+            };
+            let after = uncovered(&cut)?;
+            if let Some((axis_view, _)) = after.iter().zip(&before).find(|(a, b)| a.1 > b.1 + MAX_AXIS_LOSS).map(|(a, _)| a) {
+                skipped.push([v.name.clone(), format!("it would cut away material the {axis_view} view shows")]);
+                continue;
+            }
+            (lines, parts, solid) = (next_lines, next_parts, cut);
+            carved_by.push(p);
+        }
+        Ok(Hull { script: script(&lines, &parts), carved_by, skipped })
+    }
+
+    /// Where the picture of view `name` sits on `meshes`: its scale and the position of its
+    /// silhouette box in the camera plane.
+    ///
+    /// A view along an axis is placed by convention (the subject's box is centred on X and Y and
+    /// stands on Z = 0). An angled view has no such rule, so the three numbers are fitted: the
+    /// placement that overlaps the solid's projection best while keeping the silhouette inside it,
+    /// since a picture of the subject cannot show material the solid lacks. Inside is judged twice:
+    /// by area, and by reach in sixteen directions, because a silhouette blown up a few percent
+    /// pokes out only at its tips, which costs next to no area. Where the solid is larger than the
+    /// subject on both sides the silhouette is centred on it.
+    pub fn place(&self, name: &str, meshes: &[&PolyMesh]) -> Result<Placement, String> {
+        let v = self.view(name)?;
+        let (right, up) = camera_axes(v.yaw, v.pitch);
+        let mut proj: Vec<[(f64, f64); 3]> = Vec::new();
+        for m in meshes {
+            for fi in 0..m.faces.len() {
+                proj.extend(m.triangulate_face(fi).iter().map(|t| [0, 1, 2].map(|k| (m.verts[t[k]].dot(right), m.verts[t[k]].dot(up)))));
+            }
+        }
+        let (mut u0, mut u1, mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for p in proj.iter().flatten() {
+            (u0, u1, v0, v1) = (u0.min(p.0), u1.max(p.0), v0.min(p.1), v1.max(p.1));
+        }
+        if !(u1 - u0 > 1e-12 && v1 - v0 > 1e-12) {
+            return Err(format!("view '{name}': there is no solid to place it on"));
+        }
+        // The solid's projection, drawn once with a one-pixel border; candidates sample it.
+        let extent = (u1 - u0).max(v1 - v0);
+        let q = PLACE_SOLID_SIDE / extent;
+        let mut solid = Mask::new(((u1 - u0) * q).ceil() as usize + 2, ((v1 - v0) * q).ceil() as usize + 2);
+        for t in &proj {
+            solid.fill_tri(t.map(|p| ((p.0 - u0) * q + 1.0, (v1 - p.1) * q + 1.0)));
+        }
+        let solid_area = solid.area() as f64 / (q * q);
+        // The reference, small enough to score a few hundred candidates.
+        let shrink = (PLACE_REF_SIDE / v.mask.w.max(v.mask.h) as f64).min(1.0);
+        let (w, h) = (((v.mask.w as f64 * shrink).round() as usize).max(1), ((v.mask.h as f64 * shrink).round() as usize).max(1));
+        let reference = v.mask.resized(w, h);
+        let cells: Vec<(f64, f64)> = (0..w * h).filter(|i| reference.px[*i]).map(|i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
+        let ref_area = cells.len() as f64;
+        // How far the solid and the silhouette reach in sixteen directions of the picture: the
+        // solid from the origin in model units, the silhouette from its box centre in pixels.
+        let dirs: Vec<(f64, f64)> = (0..PLACE_DIRECTIONS).map(|i| (i as f64 * std::f64::consts::TAU / PLACE_DIRECTIONS as f64).sin_cos()).map(|(s, c)| (c, s)).collect();
+        let reach_of = |pts: &mut dyn Iterator<Item = (f64, f64)>| -> Vec<f64> {
+            let mut reach = vec![f64::NEG_INFINITY; dirs.len()];
+            for p in pts {
+                for (r, d) in reach.iter_mut().zip(&dirs) {
+                    *r = r.max(p.0 * d.0 + p.1 * d.1);
+                }
+            }
+            reach
+        };
+        let solid_reach = reach_of(&mut proj.iter().flatten().copied());
+        let ref_reach = reach_of(&mut cells.iter().map(|(x, y)| (x - w as f64 / 2.0, h as f64 / 2.0 - y)));
+        // A candidate: `g` reference pixels per model unit, and the camera-plane position of the
+        // centre of the silhouette box. Returns (objective, overlap, share outside).
+        let score = |c: [f64; 3]| -> [f64; 3] {
+            let g = c[0].exp();
+            let (a0, b0) = (c[1] - w as f64 / (2.0 * g), c[2] + h as f64 / (2.0 * g));
+            let inside = cells.iter().filter(|(x, y)| solid.at(((a0 + x / g - u0) * q + 1.0).floor() as i64, ((v1 - b0 + y / g) * q + 1.0).floor() as i64)).count() as f64;
+            let (overlap, outside) = (inside / (ref_area + solid_area * g * g - inside), 1.0 - inside / ref_area);
+            // Reach past the solid, summed over the directions, with a pixel of slack for the outline.
+            let past: f64 = dirs.iter().zip(&ref_reach).zip(&solid_reach).map(|((d, r), s)| (c[1] * d.0 + c[2] * d.1 + (r - 1.0) / g - s).max(0.0)).sum();
+            [overlap - PLACE_OUTSIDE_WEIGHT * outside - PLACE_REACH_WEIGHT * past / extent, overlap, outside]
+        };
+        let centre = [(u0 + u1) / 2.0, (v0 + v1) / 2.0];
+        let starts = [w as f64 / (u1 - u0), h as f64 / (v1 - v0), ((w * h) as f64 / ((u1 - u0) * (v1 - v0))).sqrt()];
+        let mut best = starts.map(|g| [g.ln(), centre[0], centre[1]]).into_iter().map(|c| (score(c), c)).max_by(|a, b| a.0[0].total_cmp(&b.0[0])).expect("three starts");
+        let mut step = [0.08, 0.08 * extent, 0.08 * extent];
+        while step[0] > 2e-4 {
+            let mut moved = false;
+            for k in 0..3 {
+                for dir in [-1.0, 1.0] {
+                    let mut c = best.1;
+                    c[k] += dir * step[k];
+                    let s = score(c);
+                    if s[0] > best.0[0] + 1e-9 {
+                        best = (s, c);
+                        moved = true;
+                    }
+                }
+            }
+            if !moved {
+                step = step.map(|s| s * 0.5);
+            }
+        }
+        let (s, c) = best;
+        let g = c[0].exp();
+        Ok(Placement {
+            view: v.name.clone(),
+            yaw: v.yaw,
+            pitch: v.pitch,
+            px_per_unit: g / shrink,
+            corner: [c[1] - w as f64 / (2.0 * g), c[2] + h as f64 / (2.0 * g)],
+            iou: s[1],
+            outside: s[2],
+        })
     }
 
     /// Score `meshes` against every reference view. With `out_dir`, also writes `sheet.png`:
@@ -789,9 +1007,60 @@ pub struct Measure {
 #[derive(Debug, Clone, Serialize)]
 pub struct Outline {
     pub view: String,
-    /// The model axes of the two coordinates of each point.
+    /// The model axes of the two coordinates of each point (`u`, `v` for an angled view: image
+    /// right and image up).
     pub axes: [char; 2],
     pub points: Vec<[f64; 2]>,
+    /// Openings through the silhouette, each a polygon like `points`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holes: Vec<Vec<[f64; 2]>>,
+}
+
+/// Where an angled reference picture sits on the model, as fitted by [`RefSet::place`].
+#[derive(Debug, Clone, Serialize)]
+pub struct Placement {
+    pub view: String,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub px_per_unit: f64,
+    /// Camera-plane position (image right, image up, in model units from the origin) of the
+    /// top-left corner of the silhouette box.
+    pub corner: [f64; 2],
+    /// Overlap (intersection over union) of the silhouette with the solid's projection.
+    pub iou: f64,
+    /// Share of the silhouette lying outside the solid's projection.
+    pub outside: f64,
+}
+
+/// The visual hull script and what the angled views did to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Hull {
+    pub script: String,
+    /// The angled views that carved the hull, in order.
+    pub carved_by: Vec<Placement>,
+    /// Angled views left out: name and reason.
+    pub skipped: Vec<[String; 2]>,
+}
+
+/// Longest side, in pixels, of the solid's projection that [`RefSet::place`] samples.
+const PLACE_SOLID_SIDE: f64 = 768.0;
+/// Longest side, in pixels, the reference silhouette is reduced to while it is being placed.
+const PLACE_REF_SIDE: f64 = 256.0;
+/// How much a share of the silhouette outside the solid costs against the same share of overlap.
+/// Overlap alone prefers a silhouette blown up to cover a solid that is too big; this outweighs it.
+const PLACE_OUTSIDE_WEIGHT: f64 = 4.0;
+/// Directions in which the silhouette's reach is held against the solid's.
+const PLACE_DIRECTIONS: usize = 16;
+/// What reaching past the solid costs, per direction and per unit of the solid's size.
+const PLACE_REACH_WEIGHT: f64 = 4.0;
+/// An angled view with more of its silhouette than this outside the solid contradicts the others.
+const MAX_OUTSIDE: f64 = 0.03;
+/// A cut may uncover at most this share of an axis view's silhouette.
+const MAX_AXIS_LOSS: f64 = 0.01;
+
+/// Holes worth cutting: at least a two-thousandth of the silhouette, simplified like the outline.
+fn silhouette_holes(mask: &Mask, px_tol: f64) -> Vec<Vec<(f64, f64)>> {
+    trace_holes(mask, (mask.area() / 2000).max(16)).iter().map(|h| simplify_closed(h, px_tol)).filter(|h| h.len() >= 3).collect()
 }
 
 /// A region where model and reference differ, as a box in model coordinates of the view's two

@@ -114,9 +114,9 @@ pictures follow another convention, map them yourself with `--map NAME=FILE@YAW,
              "hero": { "image": "concept.png", "yaw": 35, "pitch": 25 } } }
 ```
 
-A view at any other angle (like `hero`) is scored by `compare`; it has no model coordinates, so
-`measure`, `outline` and `hull` skip it. PNG only (8/16-bit gray, RGB, palette, alpha; not
-interlaced).
+A view at any other angle (like `hero`) is scored by `compare` and carves the solid `hull`
+writes; it has no model coordinates of its own, so `measure`, `outline` and `grid` skip it. PNG
+only (8/16-bit gray, RGB, palette, alpha; not interlaced).
 
 ## Commands
 
@@ -139,6 +139,19 @@ interlaced).
   top, side and front outlines. It is the largest solid that fits those three silhouettes: the
   outlines are exact, the inside is not (a fin seen from the front runs the length of the body).
   Use it as the block to cut parts from, or as the coordinate source for parts you model.
+  An opening seen through the subject (a window, the gap inside a ring) is cut through the hull
+  as well (`extrude2d(..., holes=[...])`).
+  Views at other angles then carve it further. Three axis views cannot tell a box from the same
+  box with its vertical edges cut off; a view from 45 degrees can. Such a view has no fixed
+  place on the model, so its scale and position are fitted to the solid the views before it
+  left, its outline is extruded along its own camera direction, and the result is intersected
+  (one `_aN` line per view, with the fit in a comment). A view is left out, with a warning that
+  says why, when more than 3% of its silhouette lies outside what the other views allow (a
+  wrong yaw or pitch, or a picture of a different design), or when cutting with it would remove
+  more than 1% of what an axis view shows. `--json` prints the script with the views that
+  carved (`carved_by`: scale, position, overlap) and the ones that were not used (`skipped`).
+  The fit assumes a camera far away: a picture with strong perspective fits poorly and is
+  left out rather than allowed to cut the wrong shape.
 - **`compare`** evaluates a script and scores every view: silhouette overlap (IoU, 1 = identical)
   after fitting both silhouettes to their bounding boxes, the width/height ratio of each, and
   the model's overall proportions next to the references'. Where the outlines differ it prints

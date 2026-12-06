@@ -459,3 +459,146 @@ inst(_pod, at=[(1.4, 1, 0)], name=\"pod\")
         .unwrap();
     assert_eq!(o.status.code(), Some(0), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
+
+/// Write a `refs.json` in `dir` with the six standard views of `src` plus `extra` (name, yaw, pitch),
+/// each photographed by the renderer.
+fn write_refs_with(dir: &Path, src: &str, extra: &[(&str, f64, f64)]) {
+    write_refs(dir, src);
+    let s = scene_of(src);
+    let mut views: Vec<String> = STANDARD_VIEWS.iter().map(|(n, _, _)| format!("\"{n}\": \"{n}.png\"")).collect();
+    for (name, yaw, pitch) in extra {
+        std::fs::write(dir.join(format!("{name}.png")), photo(&s, *yaw, *pitch)).expect("test setup");
+        views.push(format!("\"{name}\": {{\"image\": \"{name}.png\", \"yaw\": {yaw}, \"pitch\": {pitch}}}"));
+    }
+    std::fs::write(dir.join("refs.json"), format!("{{\"views\": {{{}}}}}", views.join(", "))).expect("test setup");
+}
+
+fn hull_volume(script: &str) -> f64 {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    let obs = eval_script(&mut s, Dialect::Pipe, script).unwrap_or_else(|e| panic!("{e}\n{script}"));
+    assert!(obs.parts["hull"].watertight, "{}", obs.text);
+    obs.parts["hull"].volume
+}
+
+#[test]
+fn angled_views_carve_what_the_axis_views_cannot_see() {
+    // An octahedron with its corners on the axes, standing on z = 0. Each of the six axis views
+    // shows a square on its corner, and the solid those three outlines allow is a rhombic
+    // dodecahedron of volume 2. The four corner views at eye level show a narrower diamond, and
+    // with them the outlines allow exactly the octahedron, volume 4/3.
+    let src = "oct = cone(1, 0, 1, segs=4, z0=1) | add(cone(0, 1, 1, segs=4, z0=0)) | mat(\"d\", color=(0.5, 0.08, 0.08))\n";
+
+    let axis_only = Tmp::new("carve_axis");
+    write_refs(&axis_only.0, src);
+    let axis_hull = RefSet::load(&axis_only.0, &opts(2.0)).unwrap().hull(0.004).unwrap();
+    assert!(axis_hull.carved_by.is_empty() && axis_hull.skipped.is_empty());
+    let axis_volume = hull_volume(&axis_hull.script);
+    assert!((axis_volume - 2.0).abs() < 0.08, "the axis views alone allow {axis_volume}");
+
+    let dir = Tmp::new("carve");
+    write_refs_with(&dir.0, src, &[("c045", 45.0, 0.0), ("c135", 135.0, 0.0), ("c225", 225.0, 0.0), ("c315", 315.0, 0.0)]);
+    let refs = RefSet::load(&dir.0, &opts(2.0)).unwrap();
+    let hull = refs.hull(0.004).unwrap();
+    assert_eq!(hull.carved_by.len(), 4, "skipped: {:?}\n{}", hull.skipped, hull.script);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for p in &hull.carved_by {
+        // From a corner the octahedron is a diamond 1.414 wide and 2 high, centred, standing on z = 0.
+        let width = refs.view(&p.view).unwrap().mask.w as f64 / p.px_per_unit;
+        assert!((width - 2.0 * half).abs() < 0.03, "{}: placed {width} wide", p.view);
+        assert!((p.corner[0] + half).abs() < 0.03 && (p.corner[1] - 2.0).abs() < 0.03, "{}: corner {:?}", p.view, p.corner);
+        assert!(p.outside < 0.01, "{}: {} outside", p.view, p.outside);
+    }
+    let volume = hull_volume(&hull.script);
+    // The pictures are 100 pixels per unit and every outline lies about a pixel outside the shape
+    // (a pixel the edge only touches still counts), which is worth 7% of this small solid.
+    assert!(volume > 4.0 / 3.0 && volume < 1.09 * 4.0 / 3.0, "carved volume {volume}, the octahedron has 1.3333\n{}", hull.script);
+    assert!(hull.script.contains("| rot(90, 0, 0) | rot(0, 0, -45)  # c045"), "{}", hull.script);
+    // An edge at 45 degrees in the picture is a staircase of pixels; it must come out as an edge.
+    let c045 = hull.script.lines().find(|l| l.contains("# c045")).unwrap();
+    assert!(c045.matches("), (").count() < 12, "outline not simplified: {c045}");
+}
+
+#[test]
+fn angled_views_from_above_are_placed_on_an_asymmetric_subject() {
+    let src = subject(1.4, true);
+    let dir = Tmp::new("carve_pitch");
+    write_refs_with(&dir.0, &src, &[("high", 40.0, 35.0), ("low", 215.0, 20.0)]);
+    let refs = RefSet::load(&dir.0, &opts(7.5)).unwrap();
+    let truth = scene_of(&src);
+    let true_volume: f64 = meshes(&truth).iter().map(|m| forma_core::MeshInvariants::compute(m).volume).sum();
+
+    let hull = refs.hull(0.004).unwrap();
+    assert_eq!(hull.carved_by.len(), 2, "skipped: {:?}", hull.skipped);
+    for p in &hull.carved_by {
+        // The picture's silhouette box is the box of the subject's projection: that gives the
+        // true scale and corner to hold the fit against.
+        let v = refs.view(&p.view).unwrap();
+        let (right, up) = camera_axes(v.yaw, v.pitch);
+        // The references put the subject's box centred on x and y and standing on z = 0; the
+        // script that drew it did not, so move it there first.
+        let all = || meshes(&truth).into_iter().flat_map(|m| m.verts.iter().copied());
+        let (lo, hi) = all().fold((all().next().unwrap(), all().next().unwrap()), |b, q| (b.0.min(q), b.1.max(q)));
+        let shift = forma_core::math::Vec3::new(-(lo.x + hi.x) / 2.0, -(lo.y + hi.y) / 2.0, -lo.z);
+        let (mut u0, mut u1, mut top) = (f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for q in all().map(|q| q + shift) {
+            (u0, u1, top) = (u0.min(q.dot(right)), u1.max(q.dot(right)), top.max(q.dot(up)));
+        }
+        let scale = v.mask.w as f64 / (u1 - u0);
+        assert!((p.px_per_unit / scale - 1.0).abs() < 0.02, "{}: {} px per unit, truly {scale}", p.view, p.px_per_unit);
+        assert!((p.corner[0] - u0).abs() < 0.08 && (p.corner[1] - top).abs() < 0.08, "{}: corner {:?}, truly ({u0}, {top})", p.view, p.corner);
+    }
+    let axis_dir = Tmp::new("carve_pitch_axis");
+    write_refs(&axis_dir.0, &src);
+    let axis_volume = hull_volume(&RefSet::load(&axis_dir.0, &opts(7.5)).unwrap().hull_script(0.004).unwrap());
+    let volume = hull_volume(&hull.script);
+    // This subject is all boxes along the axes, so the axis views already pin it down: the angled
+    // views may shave the hull by the width of a pixel and must not take more.
+    assert!(volume < axis_volume + 1e-6 && volume > 0.97 * true_volume, "carved {volume}, axis hull {axis_volume}, subject {true_volume}");
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, &hull.script).unwrap();
+    for v in &refs.compare(&meshes(&s), None).unwrap().views {
+        assert!(v.iou > 0.95, "{}: {}", v.name, v.iou);
+    }
+}
+
+#[test]
+fn an_angled_view_that_contradicts_the_others_is_left_out() {
+    let src = subject(1.4, true);
+    let dir = Tmp::new("carve_wrong");
+    write_refs(&dir.0, &src);
+    let axis_script = RefSet::load(&dir.0, &opts(7.5)).unwrap().hull_script(0.004).unwrap();
+    // A picture taken from yaw 40 above the nose, filed as a view from behind.
+    std::fs::write(dir.0.join("odd.png"), photo(&scene_of(&src), 40.0, 35.0)).unwrap();
+    let mut views: Vec<String> = STANDARD_VIEWS.iter().map(|(n, _, _)| format!("\"{n}\": \"{n}.png\"")).collect();
+    views.push("\"odd\": {\"image\": \"odd.png\", \"yaw\": 250, \"pitch\": 5}".into());
+    std::fs::write(dir.0.join("refs.json"), format!("{{\"views\": {{{}}}}}", views.join(", "))).unwrap();
+    let hull = RefSet::load(&dir.0, &opts(7.5)).unwrap().hull(0.004).unwrap();
+    assert!(hull.carved_by.is_empty(), "{:?}", hull.carved_by);
+    assert_eq!(hull.skipped.len(), 1);
+    assert_eq!(hull.skipped[0][0], "odd");
+    assert!(hull.skipped[0][1].contains("outside what the other views allow") || hull.skipped[0][1].contains("cut away material"), "{}", hull.skipped[0][1]);
+    assert_eq!(hull.script, axis_script, "a view that is left out leaves the script as it was");
+}
+
+#[test]
+fn holes_in_a_silhouette_are_cut_through_the_hull() {
+    // A 4 x 1 x 3 wall with a 2 x 1.4 window through it, off centre.
+    let src = "wall = box(4, 1, 3, z0=0) | cut(box(2, 3, 1.4) | move(0.3, 0, 1.6)) | mat(\"d\", color=(0.5, 0.08, 0.08))\n";
+    let dir = Tmp::new("holes");
+    write_refs(&dir.0, src);
+    let refs = RefSet::load(&dir.0, &opts(4.0)).unwrap();
+    let front = refs.outline("front", 0.004).unwrap();
+    assert_eq!(front.holes.len(), 1, "{:?}", front.holes);
+    let hole: Vec<(f64, f64)> = front.holes[0].iter().map(|p| (p[0], p[1])).collect();
+    assert!((signed_area2(&hole) / 2.0 - 2.8).abs() < 0.1, "window area {}", signed_area2(&hole) / 2.0);
+    // The window spans x -0.7..1.3 and z 0.9..2.3 in the model, whichever side the picture is from.
+    let (x0, x1) = hole.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+    assert!((x0 + 0.7).abs() < 0.04 && (x1 - 1.3).abs() < 0.04, "window x {x0}..{x1}");
+    assert!(refs.outline("back", 0.004).unwrap().holes.len() == 1 && refs.outline("top", 0.004).unwrap().holes.is_empty());
+
+    let script = refs.hull_script(0.004).unwrap();
+    assert!(script.contains("holes=[["), "{script}");
+    let volume = hull_volume(&script);
+    assert!((volume - 9.2).abs() < 0.3, "wall with its window: {volume}\n{script}");
+}
