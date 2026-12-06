@@ -11,6 +11,10 @@ Forma is a lightweight pure-Rust headless 3D modeling engine (~1.7 MB native / ~
 
 For a standalone CAD operation, use Forma directly or define a Forma product. For cross-engine work, request named outputs through `achieve`; a render can consume the Forma mesh directly. [Goal planner guide](https://github.com/wrong-nebula/forma/blob/main/examples/goal-planner/README.md)
 
+## Modelling from pictures
+
+When the model is built from reference images, read the [reference-image skill](https://github.com/directed-games/forma-directed/blob/main/skills/forma-reference-images/SKILL.md) first: how to prompt for the views, check them with `forma-ref`, and review the model against them.
+
 ## 1. Choose Your Interface
 
 ### Option A — MCP Server (preferred for iterative modeling)
