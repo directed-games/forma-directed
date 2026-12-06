@@ -1217,6 +1217,10 @@ fn assemble_clean_mesh(out_tris: Vec<OutTri>, tag_table: &[SmallVec<[String; 2]>
             if bad > 0 && bad <= 24 && seal_micro_tri_holes(&mut m) {
                 bad = count_bad_or_unoriented_edges(&m);
             }
+            if bad > 0 && bad <= 24 && move_loose_corners(&mut m) {
+                m.compact_unused_verts();
+                bad = count_bad_or_unoriented_edges(&m);
+            }
             if bad > 0 && count_bad_edges(&m) == 0 {
                 fix_isolated_flipped_faces(&mut m);
                 bad = count_bad_or_unoriented_edges(&m);
@@ -1331,6 +1335,80 @@ fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
         }
     }
     added
+}
+
+/// Close a four-edge hairline hole by moving one corner of one triangle.
+///
+/// Two edges leave a corner `q` at a very small angle (the floor edge and the diagonal of a narrow
+/// wall strip), and a seam vertex `s` on one of them is within the T-junction tolerance of the
+/// other as well. The neighbours across both edges were split at `s`, so they now run `r -> s` and
+/// `s -> p`, while the triangle `(p, q, r)` between them still reaches to `q`: it can no longer be
+/// split at `s`, because `q - s` is already a complete edge. What is left open is the hole
+/// `p -> q -> r -> s -> p`, as flat as the gap between `s` and the edge it was taken for.
+/// Moving that triangle's corner from `q` to `s` closes it and changes the surface by no more
+/// than the same gap.
+fn move_loose_corners(mesh: &mut PolyMesh) -> bool {
+    let mut moved = false;
+    for _ in 0..8 {
+        let mut dir: Vec<u64> = Vec::with_capacity(mesh.faces.len() * 3);
+        for f in &mesh.faces {
+            if f.verts.len() != 3 {
+                return moved;
+            }
+            for i in 0..3 {
+                dir.push(((f.verts[i] as u64) << 32) | f.verts[(i + 1) % 3] as u64);
+            }
+        }
+        dir.sort_unstable();
+        let count = |u: usize, v: usize| -> usize {
+            let k = ((u as u64) << 32) | v as u64;
+            dir.partition_point(|&e| e <= k) - dir.partition_point(|&e| e < k)
+        };
+        // A half-edge nothing runs against, in either direction.
+        let naked = |u: usize, v: usize| count(u, v) == 1 && count(v, u) == 0;
+        let naked_from = |u: usize| -> SmallVec<[usize; 4]> {
+            let lo = dir.partition_point(|&e| e < (u as u64) << 32);
+            dir[lo..]
+                .iter()
+                .take_while(|&&e| (e >> 32) as usize == u)
+                .map(|&e| (e & 0xffff_ffff) as usize)
+                .filter(|&v| naked(u, v))
+                .collect()
+        };
+        let height = |a: Vec3, b: Vec3, c: Vec3| -> f64 {
+            let longest = (b - a).len().max((c - b).len()).max((a - c).len()).max(1e-12);
+            (b - a).cross(c - a).len() / longest
+        };
+
+        let mut change: Option<(usize, usize, usize)> = None;
+        'faces: for (fi, f) in mesh.faces.iter().enumerate() {
+            for i in 0..3 {
+                let (p, q, r) = (f.verts[(i + 2) % 3], f.verts[i], f.verts[(i + 1) % 3]);
+                if !naked(p, q) || !naked(q, r) {
+                    continue;
+                }
+                let (pp, pq, pr) = (mesh.verts[p], mesh.verts[q], mesh.verts[r]);
+                let normal = (pq - pp).cross(pr - pp);
+                for s in naked_from(r) {
+                    if s == p || s == q || !naked(s, p) {
+                        continue;
+                    }
+                    let ps = mesh.verts[s];
+                    // Same height limit as `seal_micro_tri_holes`: both halves of the hole are slivers.
+                    if height(pp, pq, ps) < 1e-4 && height(pq, pr, ps) < 1e-4 && (ps - pp).cross(pr - pp).dot(normal) > 0.0 {
+                        change = Some((fi, i, s));
+                        break 'faces;
+                    }
+                }
+            }
+        }
+        let Some((fi, i, s)) = change else {
+            return moved;
+        };
+        mesh.faces[fi].verts[i] = s;
+        moved = true;
+    }
+    moved
 }
 
 /// On a closed undirected 2-manifold (`NM == 0 && B == 0`), flip any isolated triangle whose 3
