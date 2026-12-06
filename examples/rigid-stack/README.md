@@ -2,7 +2,7 @@
 
 This recipe is part of the [cross-engine goal planner](../goal-planner/README.md). Use the planner for independent native operations, arbitrary named products and other engine combinations.
 
-Run the local MCP server with Python 3.10 or later. Build the four native release MCP servers in sibling checkouts, or put their binaries on PATH. BoneDry serves MCP with the command `bonedry mcp`. Set `STACK_REPOS` to override the parent directory used to locate the checkouts.
+Run the local MCP server with Python 3.10 or later. Build the four native release MCP servers in sibling checkouts, or put their binaries on PATH. BoneDry serves MCP with the command `bonedry mcp`. Set `STACK_REPOS` to override the parent directory used to locate the checkouts, and `STACK_<ENGINE>_BIN` (for example `STACK_FORMA_BIN`) to use one engine's binary from somewhere else, such as a Forma build in another checkout. On Windows the `.exe` binaries are found the same way.
 
 ```sh
 python3 examples/rigid-stack/stack.py --output /tmp/rigid-scenes

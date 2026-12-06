@@ -87,8 +87,10 @@ class Client:
 def command_for(engine):
     binary = engine if engine in ("bonedry", "rootcause") else engine + "-mcp"
     repos = Path(os.environ.get("STACK_REPOS", HERE.parents[2]))
-    local = repos / engine / "target" / "release" / binary
-    command = str(local) if local.is_file() else shutil.which(binary)
+    # STACK_<ENGINE>_BIN names a build kept elsewhere (e.g. a forma-directed checkout).
+    override = os.environ.get(f"STACK_{engine.upper()}_BIN")
+    local = repos / engine / "target" / "release" / (binary + (".exe" if os.name == "nt" else ""))
+    command = override or (str(local) if local.is_file() else shutil.which(binary))
     if not command:
         raise ValueError(f"build {binary} in {repos / engine} or put it on PATH")
     return [command, "mcp"] if engine in ("bonedry", "rootcause") else [command]

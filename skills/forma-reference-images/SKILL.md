@@ -1,6 +1,6 @@
 ---
 name: forma-reference-images
-description: Use when a Forma model is built from pictures - writing an image-generator prompt for orthographic or corner reference views, deciding what size or scale to state, checking a reference set before modelling, choosing which view to believe when views disagree, or reviewing a model against its references when it scores well but still looks wrong (wrong crew scale, heavy panel lines, a detail of the wrong shape).
+description: Use when a Forma model of a vehicle, character, creature or object is built from pictures - writing an image-generator prompt for orthographic or corner reference views, deciding what pose, size or scale to state, checking a reference set before modelling, choosing which view to believe when views disagree, or reviewing a model against its references when it scores well but still looks wrong (wrong crew scale, heavy panel lines, a detail of the wrong shape).
 ---
 
 # Reference images for a Forma model
@@ -58,6 +58,23 @@ the input pictures. Generators that take input pictures cap how many (the Codex 
 takes five): send the views that show the faces the new view needs.
 
 **Do not ask a generator for measured corner views.** See "What does not work".
+
+### The subject's pose and scale, by class
+
+The pose in the references becomes the model's rest pose, and the rest pose is what the rig
+binds to (`workflow/README.md`). Ask for the pose the subject will be rigged in, not the most
+dramatic one.
+
+| Subject | Ask for this pose | Scale from |
+|---|---|---|
+| Character | A-pose: standing straight, arms 30-45 degrees out from the body, legs a little apart, hands open, face forward, mouth closed | Total height ("1.75 m tall, top of head to soles") |
+| Creature | Standing on all legs at rest, legs straight down and apart so none touch, tail out behind, head level, mouth closed | Shoulder height and nose-to-tail length |
+| Vehicle | At rest and closed: doors, canopy and hatches shut, wheels straight, gear down if it has gear | Overall box plus a crew seat or door (section 1) |
+| Object | Closed and at rest: lids shut, drawers in, arms folded | Overall box plus a hand or a known object beside it |
+
+Anything that opens (a canopy, door, lid, mouth) also needs a reference of its inside: ask
+for one extra picture with it open, same projection and size. A model built from closed
+views only has nothing to show when the rig opens it.
 
 ## 2. Check the set before modelling
 
@@ -127,8 +144,11 @@ does not cover:
    output; nothing may pass through the glass.
 4. **Line weight.** Measure the reference's panel lines: width in pixels over px per unit, and
    how dark they are against the hull beside them. Match width times darkness, not just width.
-5. **Close up, lit.** Look at the exported GLB in a real viewer at the distance a player would.
-   Flat renders hide what pokes through and what is too dark.
+5. **Close up, lit.** Look at the exported GLB in a real viewer at the distance a player would,
+   and run `workflow/lit_review.py model.glb DIR --gpu` for six path-traced studio views on one
+   sheet. Flat renders hide what pokes through and what is too dark.
+6. **In motion.** When the model is rigged, play every clip in the viewer and look at the
+   poses furthest from rest: open hatches, bent knees. Interiors and joints show there first.
 
 Report what was measured and what is still a guess, separately.
 
@@ -148,6 +168,17 @@ Report what was measured and what is still a guess, separately.
 ## Findings
 
 Add new entries at the top. Give the date, what was seen, the number, and what changed above.
+
+- **2026-12-06, open interiors.** The vehicle's canopy, hinged and opened 32 degrees, showed a
+  flat dark floor with two seats: the cockpit had been modelled only as far as the closed glass
+  showed it. Added the open-state reference and review step 6.
+- **2026-12-06, one workflow for every subject.** A humanoid (walk), a quadruped (trot), a
+  vehicle hatch and a hinge were each built in Forma, rigged in BoneDry and checked in the
+  viewer. Rigid hinges worked in Forma's frame; procedural walking needed the subject turned
+  to face +X for BoneDry and turned back (`workflow/glb_yaw.py`). Added the pose-by-class table.
+- **2026-12-06, lit review.** Jolteon path-traced studio views (GPU, 128 spp, about 0.15 s a
+  view on an RTX 4090) passed its strict exposure and noise checks on all four test subjects
+  once only the largest part was marked as the hero. Added to review step 5.
 
 - **2026-12-06, feature shape.** A nose intake modelled as a slot in a vertical face; the
   reference had a six-sided scoop as wide as the nose tip, cut into a chin that recedes under a
@@ -171,6 +202,5 @@ Add new entries at the top. Give the date, what was seen, the number, and what c
 - **2026-12-06, corner views.** See "What does not work".
 - **Not yet tested:** generating all views as one sheet for consistency and splitting it;
   the order to generate views in, and whether feeding accepted views back as inputs helps;
-  a declared size in `refs.json`; a multi-view model that keeps the camera fixed; a studio-lit
-  path-traced render (for example Jolteon, `--sheet 4view --strict`) as the lit check in review
-  step 5, beside the concept view.
+  a declared size in `refs.json`; a multi-view model that keeps the camera fixed; references
+  for a character or creature (the pose table above is untested against a generator).

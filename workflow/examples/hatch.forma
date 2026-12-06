@@ -1,0 +1,9 @@
+# Test vehicle body with a hinged hatch. Front -Y, Z up, metres.
+# Parts are named COMPONENT__MATERIAL so glb_components.py merges them into two
+# moving things, "body" and "hatch", each keeping both of its materials.
+_shell = box(2, 4, 1) | move(0, 0, 0.5) | cut(box(1.2, 1.4, 0.6) | move(0, -0.8, 1.0))
+body__paint = _shell | mat("paint", color=(0.55, 0.52, 0.48), roughness=0.6)
+body__stripe = box(2.02, 0.3, 1.02) | move(0, 1.2, 0.5) | mat("stripe", color=(0.7, 0.25, 0.15), roughness=0.5)
+body__seat = box(0.5, 0.5, 0.2) | move(0, -0.8, 0.8) | mat("seat", color=(0.1, 0.1, 0.11), roughness=0.9)
+hatch__frame = box(1.3, 1.5, 0.08) | cut(box(1.1, 1.3, 0.2)) | move(0, -0.8, 1.04) | mat("frame", color=(0.3, 0.29, 0.28), roughness=0.5, metallic=0.3)
+hatch__glass = box(1.1, 1.3, 0.04) | move(0, -0.8, 1.04) | mat("glass", color=(0.05, 0.06, 0.07), roughness=0.08, alpha=0.8)

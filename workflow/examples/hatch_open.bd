@@ -1,0 +1,8 @@
+// Rigid hinge, asset frame (front -Y): hinge joints work in any frame, so no turn is needed.
+// The hatch's rear edge is the hinge line; axis -X lifts the front edge.
+asm = load("hatch_components.glb")
+rig = asm | rig_from_parts(root="body", name="hatch_test")
+  | joint("hatch_hinge", parent="body", child="hatch", type="hinge", anchor=(0,-0.05,1.04), axis=(-1,0,0), range=(0,80))
+clip = rig | animate(name="hatch_open", duration=1.5, fps=30, loop=false)
+  | actuate("hatch_hinge", from=0, to=70, ease="smoothstep")
+  | lint(swept_collision=true)
