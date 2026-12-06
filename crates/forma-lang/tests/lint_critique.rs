@@ -178,3 +178,12 @@ fn contacts_cover_transformed_instances_and_large_assemblies() {
     assert!(!report.clean);
     assert!(report.findings.iter().any(|f| f.code == "CONTACT_CHECK_INCOMPLETE"));
 }
+
+/// Found in review: every `group()` drew a FLOATING_SHELL warning, although several shells in one
+/// part is what a group is.
+#[test]
+fn a_group_is_not_reported_as_floating_shells() {
+    let s = eval_clean_scene("g = group(box(1, 1, 1), box(1, 1, 1) | move(0.5, 0, 0))");
+    let rep = s.lint(LintOptions::default());
+    assert!(!rep.findings.iter().any(|f| f.code == "FLOATING_SHELL"), "{:?}", rep.findings);
+}

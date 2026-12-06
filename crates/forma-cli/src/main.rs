@@ -444,6 +444,10 @@ fn main() {
             eprintln!("ERR: camera flags need a PNG target (--render view.png, or `forma render --out view.png`)");
             process::exit(2);
         }
+        if size_given && camera_size_given {
+            eprintln!("ERR: --size sets both sides of the picture and cannot be combined with --width or --height");
+            process::exit(2);
+        }
         if size_given && !camera_size_given {
             if let Err(e) = cam.set_opt("size", &render_size.to_string()) {
                 eprintln!("ERR: --{e}");

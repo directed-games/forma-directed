@@ -167,6 +167,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Macros: `def f(m, d=1) = m | move(0,0,d)`; use as a pipe step `box(1,1,1) | f(2)` (the piped mesh is the first argument). Recursion needs `if`.\n\
              - Logic: `< <= > >= == !=`, `and`, `or`, `not`; `if(cond, a, b)` evaluates only the chosen branch.\n\
              - Lists: `pts + [(1,0)]`, `len(pts)`, `pts[-1][0]` (negative indexes count from the end).\n\
+             - Comprehensions: `[e for x in list]` as well as `range`; several clauses nest, the last fastest, and a later one may use an earlier variable: `[box(1,1,1) | move(s * p[0], p[1], 0) for s in [-1, 1] for p in pts]`.\n\
              - Math: `min(a,b,...)` / `min(list)`, `max`, `clamp(x,lo,hi)`, `floor`, `ceil`, `round`, `mod(a,b)`, `pow(x,y)`, `lerp(a,b,t)` (a `def` with the same name overrides).\n\
              - Pivots: `rot(rx,ry,rz, about=(x,y,z)|\"center\"|\"base\")`, `scale(s, about=...)`."
         ),

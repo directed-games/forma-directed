@@ -81,6 +81,7 @@ built and checked against measurements instead of estimates made by eye.
 cargo build --release -p forma-build          # builds forma-build and forma-ref
 forma-ref measure refs/ --longest 10          # proportions, and whether the views agree
 forma-ref outline refs/ --view top --longest 10
+forma-ref grid    refs/ --longest 10 --out grids/   # each picture under a grid in model coordinates
 forma-ref hull    refs/ --longest 10 --out hull.forma
 forma-ref compare refs/ ship.forma --longest 10 --out review/ --min-iou 0.9
 forma-ref texture refs/ ship.forma --longest 10 --out textured/   # paint the references onto the model
@@ -129,6 +130,11 @@ interlaced).
 - **`outline`** traces each silhouette into a polygon in model coordinates (x and y centred on
   the origin, z from 0), simplified to `--tol` (share of the silhouette's longer side, default
   0.004), printed as a Forma list to paste into `extrude2d`.
+- **`grid`** writes each axis-aligned reference picture under a grid ruled in the same model
+  coordinates (`DIR/<view>_grid.png`): labelled lines every `--step` units (by default 8 to 20
+  along the longer side), faint lines at a fifth of that, red lines through 0. Read where a
+  step, a chamfer or a panel line starts and ends off the grid and model it there; the outline
+  alone does not show features inside the silhouette.
 - **`hull`** writes a Forma-Pipe script whose part `hull` is the intersection of the extruded
   top, side and front outlines. It is the largest solid that fits those three silhouettes: the
   outlines are exact, the inside is not (a fin seen from the front runs the length of the body).

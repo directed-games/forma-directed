@@ -16,6 +16,7 @@ const USAGE: &str = "forma-ref — map reference images to camera views and meas
 USAGE:
   forma-ref measure REFS [--json]
   forma-ref outline REFS [--view NAME] [--tol F] [--json]
+  forma-ref grid    REFS --out DIR [--view NAME] [--step F]
   forma-ref hull    REFS [--tol F] [--out FILE]
   forma-ref compare REFS SCRIPT [--out DIR] [--min-iou F] [--no-strict] [--json]
   forma-ref texture REFS SCRIPT --out DIR [--size N] [--unlit] [--no-strict]
@@ -27,6 +28,8 @@ USAGE:
 COMMANDS:
   measure  proportions solved across all views, and how well the views agree
   outline  each silhouette as a polygon in model coordinates, ready to paste into extrude2d
+  grid     each reference picture under a grid ruled in model coordinates (DIR/<view>_grid.png),
+           for reading where a step, chamfer or panel line starts and ends; red lines pass through 0
   hull     a Forma script: the intersection of the extruded top, side and front outlines
   compare  per-view silhouette overlap of the model (IoU, 1 = identical), with the places it
            is missing or has extra material in model coordinates; --out DIR writes sheet.png
@@ -43,6 +46,7 @@ OPTIONS:
   --threshold N                colour distance from the background that counts as subject (default 18)
   --map NAME=FILE[@YAW,PITCH]  map an image to a view; repeatable; overrides the folder
   --tol F                      outline tolerance as a share of the silhouette's longer side (default 0.004)
+  --step F                     grid: model units between lines (default: 8 to 20 lines on the longer side)
   --min-iou F                  compare: exit 1 when any view scores below F
   --size N                     texture: pixels per side for the largest part (default 2048)
   --unlit                      texture: mark materials unlit (the references carry their own lighting)
@@ -103,6 +107,7 @@ fn main() {
     let (mut as_json, mut strict, mut unlit) = (false, true, false);
     let mut bake_opts = BakeOptions::default();
     let (mut view, mut out, mut tol, mut min_iou): (Option<String>, Option<PathBuf>, f64, Option<f64>) = (None, None, 0.004, None);
+    let mut step: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -138,6 +143,7 @@ fn main() {
             "--view" => view = Some(value(a).to_lowercase()),
             "--out" | "-o" => out = Some(PathBuf::from(value(a))),
             "--tol" => tol = number(a, value(a)),
+            "--step" => step = Some(number(a, value(a))),
             "--min-iou" => min_iou = Some(number(a, value(a))),
             "-" => positional.push(a.to_string()),
             flag if flag.starts_with('-') => usage_err(&format!("unknown flag '{flag}'")),
@@ -149,12 +155,12 @@ fn main() {
         usage_err(&format!("--tol must be between 0 and 0.5 (got {tol})"));
     }
     let Some(cmd) = positional.first().cloned() else {
-        usage_err("missing command (measure, outline, hull, compare or texture)");
+        usage_err("missing command (measure, outline, grid, hull, compare or texture)");
     };
     let want = match cmd.as_str() {
-        "measure" | "outline" | "hull" => 2,
+        "measure" | "outline" | "grid" | "hull" => 2,
         "compare" | "texture" => 3,
-        other => usage_err(&format!("unknown command '{other}' (measure, outline, hull, compare or texture)")),
+        other => usage_err(&format!("unknown command '{other}' (measure, outline, grid, hull, compare or texture)")),
     };
     if positional.len() != want {
         usage_err(&format!("`{cmd}` takes {}", if want == 3 { "REFS and SCRIPT" } else { "REFS" }));
@@ -193,6 +199,32 @@ fn main() {
             }
             for w in &m.warnings {
                 println!("WARN: {w}");
+            }
+        }
+        "grid" => {
+            let Some(dir) = out.as_deref() else {
+                usage_err("`grid` needs --out DIR");
+            };
+            let names: Vec<String> = match &view {
+                Some(v) => vec![v.clone()],
+                None => refs.views.iter().filter(|v| v.axes().is_some()).map(|v| v.name.clone()).collect(),
+            };
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(2, &format!("cannot create {}: {e}", dir.display())));
+            println!("{:<8} {:<5} {:<4} {:>7} {:>9}  file", "view", "right", "up", "step", "px/unit");
+            for n in &names {
+                let g = refs.grid(n, step).unwrap_or_else(|e| fail(2, &e));
+                let p = dir.join(format!("{n}_grid.png"));
+                std::fs::write(&p, png_bytes(&g.image)).unwrap_or_else(|e| fail(2, &format!("cannot write {}: {e}", p.display())));
+                let sign = |k: f64| if k < 0.0 { "-" } else { "+" };
+                println!(
+                    "{:<8} {:<5} {:<4} {:>7} {:>9.1}  {}",
+                    n,
+                    format!("{}{}", sign(g.px_per_unit[0]), g.axes[0]),
+                    format!("{}{}", sign(g.px_per_unit[1]), g.axes[1]),
+                    g.step,
+                    g.px_per_unit[0].abs(),
+                    p.display()
+                );
             }
         }
         "outline" => {

@@ -39,9 +39,10 @@ The first four rows are also offered upstream as pull requests.
 | Language | Macros as pipe steps, logic operators, lazy `if`, list operations, math helpers, `about=` pivots for rotate and scale | [#218](https://github.com/wrong-nebula/forma/pull/218) |
 | Export | glTF node pivots (`pivot(...)`, `--pivot`), a scene-wide smoothing default (`--smooth`), and provenance `extras` on every node (validity, size, pivot) | [#219](https://github.com/wrong-nebula/forma/pull/219) |
 | `forma-build` | Opt-in crate: builds every asset in a JSON manifest and fails the build when one misses its QA limits | [#220](https://github.com/wrong-nebula/forma/pull/220) |
-| `forma-ref` | Opt-in tool that gives each reference image (`front.png`, `top.png`, ...) a fixed camera: `measure` solves proportions across the views, `outline` and `hull` turn silhouettes into a starting solid, `compare` scores a script against every view | [#221](https://github.com/wrong-nebula/forma/pull/221) |
+| `forma-ref` | Opt-in tool that gives each reference image (`front.png`, `top.png`, ...) a fixed camera: `measure` solves proportions across the views, `outline` and `hull` turn silhouettes into a starting solid, `grid` rules each picture in model coordinates so features inside the outline can be read off it, `compare` scores a script against every view | [#221](https://github.com/wrong-nebula/forma/pull/221) |
 | `forma-ref texture` | Projects the reference images onto the model as a base-colour texture and reports which texels were copied and which were filled in | not offered |
 | Assemblies | `group(a, b, ...)`: one part from closed solids that touch or overlap, with no boolean; strict mode accepts it. Adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37) | not offered |
+| List comprehensions | `[e for x in list]` and nested clauses (`for s in [-1, 1] for p in pts`), which shorten mirrored and repeated parts | `for i in range(n)` only |
 | Lofts | `loft(sections, smooth=true)`: the wall curves through every section and stays between neighbouring sections (adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37)). `loft(sections, resample=false)`: the wall runs through each section's own points, so polygon sections keep their corners | not offered |
 | Free camera | `forma render --yaw --pitch --camera ortho|persp --target --distance` with metallic/roughness shading, sun, sky and shadows; fixed framing so two runs compare pixel for pixel. Adapted from upstream [#33](https://github.com/wrong-nebula/forma/pull/33) | not offered |
 
@@ -85,9 +86,9 @@ Measured on Windows x64, release build, against upstream `20fd619`:
 
 | | Upstream | This build |
 |---|---:|---:|
-| `forma.exe` | 3,323,392 bytes | 3,730,944 bytes (+12%) |
-| `forma-mcp.exe` | 3,392,000 bytes | 3,723,264 bytes (+10%) |
-| `wasm/forma.wasm` as committed | 1,323,081 bytes | 1,447,460 bytes (built without `wasm-opt`) |
+| `forma.exe` | 3,323,392 bytes | 3,748,864 bytes (+13%) |
+| `forma-mcp.exe` | 3,392,000 bytes | 3,741,696 bytes (+10%) |
+| `wasm/forma.wasm` as committed | 1,323,081 bytes | 1,451,267 bytes (built without `wasm-opt`) |
 | MCP tool schema, 4 tools, `o200k` tokens | 1,106 | 1,141 |
 | Dependencies of the core crates | unchanged | unchanged |
 

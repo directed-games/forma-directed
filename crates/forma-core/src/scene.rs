@@ -1693,7 +1693,13 @@ impl Scene {
         let mut findings: Vec<LintFinding> = Vec::new();
         let total_parts = self.parts.len();
         for (name, entry) in &self.parts {
+            let before = findings.len();
             lint_part_invariants(name, &entry.inv, total_parts, opts, &mut findings);
+            if entry.mesh.assembly {
+                // Several shells in one part is what a group() is for.
+                let own = findings.split_off(before);
+                findings.extend(own.into_iter().filter(|f| f.code != "FLOATING_SHELL"));
+            }
         }
 
         let mut entries = Vec::with_capacity(total_parts + self.total_instance_count());

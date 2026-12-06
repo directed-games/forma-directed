@@ -396,3 +396,49 @@ fn cli_measures_writes_a_hull_and_gates_on_min_iou() {
         assert!(err.starts_with("ERR: "), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn grid_rules_a_reference_in_model_coordinates() {
+    let dir = Tmp::new("grid");
+    write_refs(&dir.0, &subject(1.4, true));
+    let refs = RefSet::load(&dir.0, &opts(7.5)).unwrap();
+    // Left view: image right is +Y, up is +Z. Y is centred on the subject (-3.75..3.75), so the
+    // fin (1.25..2.75 in the script, which spans -4.5..3) stands at 2.0..3.5, from z 1 to 2.2.
+    let g = refs.grid("left", None).unwrap();
+    assert_eq!((g.axes, g.step), (['y', 'z'], 0.5));
+    assert!(g.px_per_unit[0] > 0.0 && (g.px_per_unit[0] / g.px_per_unit[1] - 1.0).abs() < 0.03, "{:?}", g.px_per_unit);
+    let at = |a: f64, b: f64| {
+        let p = g.pixel(a, b);
+        let o = ((p[1].round() as u32 * g.image.w + p[0].round() as u32) * 3) as usize;
+        [g.image.rgb[o], g.image.rgb[o + 1], g.image.rgb[o + 2]]
+    };
+    // the subject's red, as lit in the reference pictures
+    let dark = |c: [u8; 3]| c[0] > c[1] + 40 && c[1] == c[2];
+    let bg = at(-3.25, 1.85);
+    assert!(bg[0] > 200 && bg[0] == bg[1] && bg[1] == bg[2], "{bg:?}");
+    assert!(dark(at(2.75, 1.65)), "inside the fin: {:?}", at(2.75, 1.65));
+    assert_eq!(at(1.75, 1.65), bg, "in front of the fin");
+    assert!(dark(at(-3.25, 0.25)) && at(-3.25, 0.75) == bg, "the nose is 0.5 high");
+    // Lines over the background: red through 0, blue every 0.5, nothing at 0.25.
+    let (zero, line) = (at(0.0, 1.65), at(1.0, 1.65));
+    assert!(zero[0] > 200 && zero[1] < 120, "{zero:?}");
+    assert!(line[2] > 200 && line[0] < 160, "{line:?}");
+    assert_eq!(at(1.25, 1.65), bg);
+    // An explicit step, and the mirrored view: in `right` the image runs towards -Y.
+    let r = refs.grid("right", Some(1.0)).unwrap();
+    assert!(r.step == 1.0 && r.px_per_unit[0] < 0.0);
+    assert!(refs.grid("left", Some(0.0)).is_err() && refs.grid("left", Some(1e-6)).is_err());
+    assert!(refs.grid("nope", None).unwrap_err().contains("no reference view 'nope'"));
+
+    let out = dir.0.join("grids");
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_forma-ref")).args(args).output().unwrap();
+    let r = run(&["grid", dir.0.to_str().unwrap(), "--longest", "7.5", "--out", out.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(r.status.success(), "{text}{}", String::from_utf8_lossy(&r.stderr));
+    for (name, _, _) in STANDARD_VIEWS {
+        assert!(text.contains(name), "{text}");
+        assert_eq!(&std::fs::read(out.join(format!("{name}_grid.png"))).unwrap()[..8], b"\x89PNG\r\n\x1a\n", "{name}");
+    }
+    assert_eq!(run(&["grid", dir.0.to_str().unwrap()]).status.code(), Some(2));
+    assert_eq!(run(&["grid", dir.0.to_str().unwrap(), "--out", out.to_str().unwrap(), "--step", "0"]).status.code(), Some(2));
+}

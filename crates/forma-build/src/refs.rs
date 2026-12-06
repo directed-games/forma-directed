@@ -831,3 +831,198 @@ pub struct Comparison {
     pub model_size_scaled: [f64; 3],
     pub sheet: Option<String>,
 }
+
+/// A reference picture under a ruled grid in model coordinates (see [`RefSet::grid`]).
+#[derive(Debug, Clone)]
+pub struct Grid {
+    pub view: String,
+    /// Model axes along image-right and image-up.
+    pub axes: [char; 2],
+    /// Model units between two lines.
+    pub step: f64,
+    /// Picture pixels per model unit in the grid image, along image-right and image-up.
+    pub px_per_unit: [f64; 2],
+    /// Pixel in `image` of the model coordinate `(0, 0)` of the two axes.
+    pub origin: [f64; 2],
+    pub image: ViewImage,
+}
+
+impl Grid {
+    /// Pixel of the model coordinate `(a, b)` along the view's two axes.
+    pub fn pixel(&self, a: f64, b: f64) -> [f64; 2] {
+        [self.origin[0] + a * self.px_per_unit[0], self.origin[1] - b * self.px_per_unit[1]]
+    }
+}
+
+/// 3 x 5 digits and signs for the grid labels, one row per byte, most significant bit left.
+fn grid_glyph(ch: u8) -> [u8; 5] {
+    match ch {
+        b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        b'1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        b'2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        b'3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        b'4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        b'5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        b'6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        b'7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        b'8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        b'9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        b'-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        b'.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        b'x' => [0b000, 0b101, 0b010, 0b010, 0b101],
+        b'y' => [0b000, 0b101, 0b101, 0b010, 0b100],
+        b'z' => [0b000, 0b111, 0b010, 0b100, 0b111],
+        _ => [0; 5],
+    }
+}
+
+/// Pixel width of `text` in the grid font.
+fn grid_text_width(text: &str) -> usize {
+    text.len() * 8
+}
+
+fn grid_text(img: &mut ViewImage, x: i64, y: i64, text: &str, colour: [u8; 3]) {
+    for (i, ch) in text.bytes().enumerate() {
+        for (row, bits) in grid_glyph(ch).iter().enumerate() {
+            for col in 0..3i64 {
+                if (bits >> (2 - col)) & 1 == 0 {
+                    continue;
+                }
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let (px, py) = (x + i as i64 * 8 + col * 2 + dx, y + row as i64 * 2 + dy);
+                    if px >= 0 && py >= 0 && (px as u32) < img.w && (py as u32) < img.h {
+                        let o = ((py as u32 * img.w + px as u32) * 3) as usize;
+                        img.rgb[o..o + 3].copy_from_slice(&colour);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl RefSet {
+    /// The reference picture of an axis-aligned view with a grid ruled over it in model coordinates,
+    /// for reading where a feature starts and ends (a step, a chamfer, a panel line) without guessing.
+    ///
+    /// Lines are `step` model units apart (`None` picks 1, 2 or 5 times a power of ten that gives
+    /// 8 to 20 lines along the longer side), labelled along the left and bottom edges, with faint
+    /// lines at a fifth of the step between them; the lines through 0 are drawn in red. The letter
+    /// in the top-left corner names the vertical axis, the one in the bottom-left the horizontal. The coordinates are those of [`RefSet::outline`]: X and Y centred
+    /// on the origin, Z from 0.
+    pub fn grid(&self, name: &str, step: Option<f64>) -> Result<Grid, String> {
+        let v = self.view(name)?;
+        let ax = v.axes().ok_or(format!("view '{name}' is not along a world axis, so its picture has no model grid"))?;
+        let size = self.size();
+        let (sa, sb) = match (size[ax[0].0], size[ax[1].0]) {
+            (Some(a), Some(b)) => (a, b),
+            _ => return Err(format!("view '{name}': size unknown; add a second view")),
+        };
+        let step = match step {
+            Some(s) if s.is_finite() && s > 0.0 && sa.max(sb) / s <= 400.0 => s,
+            Some(s) => return Err(format!("grid step {s} must be greater than 0 and give at most 400 lines")),
+            None => {
+                let mut s = 10f64.powf((sa.max(sb) / 8.0).log10().floor());
+                for m in [5.0, 2.0] {
+                    if sa.max(sb) / (s * m) >= 8.0 {
+                        s *= m;
+                        break;
+                    }
+                }
+                s
+            }
+        };
+        // Enlarge small pictures so the labels do not crowd them.
+        let zoom = (900 / v.mask.w.max(v.mask.h).max(1)).clamp(1, 8);
+        let (pw, ph) = (v.mask.w * zoom, v.mask.h * zoom);
+        let decimals = if step >= 1.0 && step.fract() == 0.0 { 0 } else { (-step.log10().floor()).max(1.0) as usize + usize::from(step * 10f64.powf(-step.log10().floor()) % 1.0 > 1e-9) };
+        let label = |x: f64| {
+            let t = format!("{x:.decimals$}");
+            if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { format!("{:.decimals$}", 0.0) } else { t }
+        };
+        // Model value at the picture's left/bottom edge and its change per pixel, per axis.
+        let offset = |axis: (usize, f64), len: f64| if axis.0 == 2 { len / 2.0 } else { 0.0 };
+        let (a0, b0) = (offset(ax[0], sa) - ax[0].1 * sa / 2.0, offset(ax[1], sb) - ax[1].1 * sb / 2.0);
+        let (ka, kb) = (ax[0].1 * pw as f64 / sa, ax[1].1 * ph as f64 / sb);
+        let widest = [a0, a0 + pw as f64 / ka, b0, b0 + ph as f64 / kb].iter().map(|x| grid_text_width(&label(*x))).max().unwrap_or(8);
+        let (left, bottom, pad) = (widest + 10, 20usize, 12usize);
+        let (w, h) = (left + pw + pad, pad + ph + bottom);
+        let mut img = ViewImage { w: w as u32, h: h as u32, rgb: vec![255; w * h * 3] };
+        for y in 0..ph {
+            for x in 0..pw {
+                let (s, d) = (((y / zoom) * v.mask.w + x / zoom) * 3, ((pad + y) * w + left + x) * 3);
+                img.rgb[d..d + 3].copy_from_slice(&v.rgb[s..s + 3]);
+            }
+        }
+        let origin = [left as f64 - a0 * ka, (pad + ph) as f64 + b0 * kb];
+        let mut blend = |x: usize, y: usize, c: [u8; 3], share: u32| {
+            let o = (y * w + x) * 3;
+            for k in 0..3 {
+                img.rgb[o + k] = ((img.rgb[o + k] as u32 * (8 - share) + c[k] as u32 * share) / 8) as u8;
+            }
+        };
+        const LINE: [u8; 3] = [0, 150, 220];
+        const ZERO: [u8; 3] = [230, 30, 30];
+        let lines = |from: f64, to: f64| -> Vec<f64> {
+            let (lo, hi) = (from.min(to), from.max(to));
+            (((lo / step) - 1e-9).ceil() as i64..=((hi / step) + 1e-9).floor() as i64).map(|i| i as f64 * step).collect()
+        };
+        let (va, vb) = (lines(a0, a0 + pw as f64 / ka), lines(b0, b0 + ph as f64 / kb));
+        // Faint unlabelled lines at a fifth of the step, where they stay at least 8 pixels apart.
+        if step / 5.0 * ka.abs().min(kb.abs()) >= 8.0 {
+            let minor = |from: f64, to: f64| -> Vec<f64> {
+                let (lo, hi) = (from.min(to), from.max(to));
+                (((lo / step * 5.0) - 1e-9).ceil() as i64..=((hi / step * 5.0) + 1e-9).floor() as i64).filter(|i| i % 5 != 0).map(|i| i as f64 * step / 5.0).collect()
+            };
+            for a in minor(a0, a0 + pw as f64 / ka) {
+                let x = ((origin[0] + a * ka).round() as usize).clamp(left, left + pw - 1);
+                for y in pad..pad + ph {
+                    blend(x, y, LINE, 1);
+                }
+            }
+            for b in minor(b0, b0 + ph as f64 / kb) {
+                let y = ((origin[1] - b * kb).round() as usize).clamp(pad, pad + ph - 1);
+                for x in left..left + pw {
+                    blend(x, y, LINE, 1);
+                }
+            }
+        }
+        for &a in &va {
+            let x = ((origin[0] + a * ka).round() as usize).clamp(left, left + pw - 1);
+            let (c, share) = if a.abs() < step * 1e-6 { (ZERO, 6) } else { (LINE, 4) };
+            for y in pad..pad + ph {
+                blend(x, y, c, share);
+            }
+        }
+        for &b in &vb {
+            let y = ((origin[1] - b * kb).round() as usize).clamp(pad, pad + ph - 1);
+            let (c, share) = if b.abs() < step * 1e-6 { (ZERO, 6) } else { (LINE, 4) };
+            for x in left..left + pw {
+                blend(x, y, c, share);
+            }
+        }
+        // Labels: skip one that would run into the label before it.
+        let ink = [40, 40, 40];
+        let mut last_end = i64::MIN;
+        let mut along: Vec<(i64, String)> = va.iter().map(|&a| ((origin[0] + a * ka).round() as i64, label(a))).collect();
+        along.sort_by_key(|l| l.0);
+        for (x, t) in along {
+            let start = x - grid_text_width(&t) as i64 / 2;
+            if start > last_end + 6 {
+                grid_text(&mut img, start, (pad + ph + 5) as i64, &t, ink);
+                last_end = start + grid_text_width(&t) as i64;
+            }
+        }
+        let mut last_top = i64::MIN;
+        let mut up: Vec<(i64, String)> = vb.iter().map(|&b| ((origin[1] - b * kb).round() as i64, label(b))).collect();
+        up.sort_by_key(|l| l.0);
+        for (y, t) in up {
+            if y - 5 > last_top + 14 || last_top == i64::MIN {
+                grid_text(&mut img, (left - 5 - grid_text_width(&t)) as i64, y - 5, &t, ink);
+                last_top = y - 5;
+            }
+        }
+        grid_text(&mut img, 2, (pad + ph + 5) as i64, &AXES[ax[0].0].to_string(), ZERO);
+        grid_text(&mut img, 2, 1, &AXES[ax[1].0].to_string(), ZERO);
+        Ok(Grid { view: name.to_string(), axes: [AXES[ax[0].0], AXES[ax[1].0]], step, px_per_unit: [ka, kb], origin, image: img })
+    }
+}

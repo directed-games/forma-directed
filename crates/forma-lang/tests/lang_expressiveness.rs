@@ -607,3 +607,47 @@ fn gpu_batch_round_trip_preserves_each_world_space_box() {
         assert!((actual.min - expected.min).len() < 1e-5 && (actual.max - expected.max).len() < 1e-5);
     }
 }
+
+#[test]
+fn comprehensions_iterate_lists_and_nest() {
+    // over a list, over a list of tuples, and a list built by a macro
+    let (s, _) = eval_strict(
+        "def ring(n, r) = [(r * cos(2 * pi * i / n), r * sin(2 * pi * i / n)) for i in range(n)]
+         _xs = [1, 2.5, 4]
+         a = group([box(0.5, 0.5, 0.5) | move(x, 0, 0) for x in _xs])
+         b = group([cyl(0.1, 1) | move(p[0], p[1], 0) for p in ring(5, 2)])
+",
+    );
+    assert_eq!(s.get_part("a").unwrap().split_shells().len(), 3);
+    assert!((s.get_part("a").unwrap().aabb().max.x - 4.25).abs() < 1e-12);
+    assert_eq!(s.get_part("b").unwrap().split_shells().len(), 5);
+
+    // nested clauses: the last varies fastest and may use the variables before it
+    let (s, _) = eval_strict(
+        "_n = len([(i, j) for i in range(3) for j in range(i + 1)])
+         _l = [10 * i + j for i in range(2) for j in [1, 2, 3]]
+         p = box(_n, _l[0], _l[5])
+         m = group([box(0.4, 0.4, 0.4) | move(q[0] * sgn, q[1], 0) for sgn in [-1, 1] for q in [(1, 0), (2, 1)]])
+",
+    );
+    let sz = s.get_part("p").unwrap().aabb().size();
+    assert_eq!((sz.x, sz.y, sz.z), (6.0, 1.0, 13.0));
+    let m = s.get_part("m").unwrap().aabb();
+    assert!((m.min.x + 2.2).abs() < 1e-12 && (m.max.x - 2.2).abs() < 1e-12);
+
+    // loop variables are local and restored
+    let (s, _) = eval_strict("_i = 7
+_l = [i * 2 for i in range(3) for _i in [1]]
+p = box(_i, _l[2], 1)
+");
+    let sz = s.get_part("p").unwrap().aabb().size();
+    assert_eq!((sz.x, sz.y), (7.0, 4.0));
+
+    let err = |src: &str| eval_script(&mut Scene::new(), Dialect::Pipe, src).unwrap_err();
+    assert!(err("a = [1 for i in 5]").contains("or a list after 'in'"));
+    assert!(err("a = [1 for i in range(2) for i in range(2)]").contains("used by two 'for' clauses"));
+    assert!(err("a = [1 for i in ]").contains("after 'in'"));
+    assert!(err("a = [1 for a in [1] for b in [1] for c in [1] for d in [1] for e in [1]]").contains("more than 4 'for' clauses"));
+    assert!(err("a = [1 for i in range(200) for j in range(200)]").contains("exceed limit"));
+    assert!(err("a = [1 for i in [1, 2] 3]").contains("unexpected"));
+}

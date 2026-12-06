@@ -296,6 +296,8 @@ impl Val {
 const MAX_PARSE_DEPTH: usize = 128;
 const MAX_BATCH_POINTS: usize = 512;
 const MAX_COMP_ITERS: usize = 512;
+/// Most `for` clauses in one list comprehension.
+const MAX_COMP_CLAUSES: usize = 4;
 const MAX_TOTAL_COMP_STEPS: usize = 8192;
 const MAX_MACRO_DEPTH: usize = 16;
 const MAX_MACRO_CALLS: usize = 8192;
@@ -1321,107 +1323,176 @@ impl<'a> Parser<'a> {
         None
     }
 
+    /// From `from` (just past a clause's `in`), the position of the next top-level `for` or of the
+    /// `]` that closes the comprehension.
+    fn find_comp_clause_end(&self, from: usize) -> Option<usize> {
+        let (mut k, mut depth) = (from, 0usize);
+        while k < self.toks.len() {
+            match &self.toks[k].0 {
+                Tok::Eof => return None,
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RBracket if depth == 0 => return Some(k),
+                Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+                Tok::Ident(s) if depth == 0 && s == "for" => return Some(k),
+                _ => {}
+            }
+            k += 1;
+        }
+        None
+    }
+
+    /// `[body for a in source for b in source ...]`: a source is `range(...)` or any list, a later
+    /// source may use the variables of the clauses before it, and the last clause varies fastest.
     fn parse_list_comp(&mut self, body_start: usize, for_pos: usize, line: usize) -> Result<Val, String> {
         let ctx = format!("line {line}: list comprehension");
         if body_start == for_pos {
             return Err(format!("{ctx}: missing expression before 'for'"));
         }
-        self.pos = for_pos + 1; // past 'for'
-        let var_name = match self.bump() {
-            Tok::Ident(s) if !matches!(s.as_str(), "for" | "in" | "def") => s,
-            other => {
-                return Err(format!(
-                    "{ctx}: expected loop variable name after 'for', got {}",
-                    other.describe()
-                ))
-            }
-        };
-        match self.bump() {
-            Tok::Ident(ref s) if s == "in" => {}
-            other => return Err(format!("{ctx}: expected 'in' after '{var_name}', got {}", other.describe())),
-        }
-        match self.bump() {
-            Tok::Ident(ref s) if s == "range" => {}
-            other => return Err(format!("{ctx}: expected 'range(...)' after 'in', got {}", other.describe())),
-        }
-        let (r_pos, r_kw) = self.parse_call_args()?;
-        if !r_kw.is_empty() {
-            return Err(format!("{ctx}: range() accepts positional arguments only"));
-        }
-        let (start, stop, step) = match r_pos.len() {
-            1 => (0i64, whole_int(r_pos[0].as_num(&ctx)?, &ctx)?, 1i64),
-            2 => (
-                whole_int(r_pos[0].as_num(&ctx)?, &ctx)?,
-                whole_int(r_pos[1].as_num(&ctx)?, &ctx)?,
-                1i64,
-            ),
-            3 => (
-                whole_int(r_pos[0].as_num(&ctx)?, &ctx)?,
-                whole_int(r_pos[1].as_num(&ctx)?, &ctx)?,
-                whole_int(r_pos[2].as_num(&ctx)?, &ctx)?,
-            ),
-            n => return Err(format!("{ctx}: range() takes 1 to 3 arguments, got {n}")),
-        };
-        if step == 0 {
-            return Err(format!("{ctx}: range() step must not be 0"));
-        }
-        self.expect(&Tok::RBracket)?;
-        let after_bracket = self.pos;
-
-        let count_i64: i64 = if step > 0 {
-            if stop <= start {
-                0
-            } else {
-                (stop - start + step - 1) / step
-            }
-        } else if stop >= start {
-            0
-        } else {
-            (start - stop + (-step) - 1) / (-step)
-        };
-        if count_i64 as usize > MAX_COMP_ITERS {
-            return Err(format!(
-                "{ctx}: range count ({count_i64}) exceeds limit ({MAX_COMP_ITERS})"
-            ));
-        }
-        let count = count_i64 as usize;
-
-        let prev_var = self.vars.get(&var_name).cloned();
-        let eval_res: Result<Vec<Val>, String> = (|| {
-            let mut out = Vec::with_capacity(count);
-            for idx in 0..count {
-                self.comp_steps += 1;
-                if self.comp_steps > MAX_TOTAL_COMP_STEPS {
+        // Clause layout first: (variable, first token of its source, token after its source).
+        let mut clauses: Vec<(String, usize, usize)> = Vec::new();
+        self.pos = for_pos;
+        loop {
+            self.pos += 1; // past 'for'
+            let var_name = match self.bump() {
+                Tok::Ident(s) if !matches!(s.as_str(), "for" | "in" | "def") => s,
+                other => {
                     return Err(format!(
-                        "{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS})"
-                    ));
+                        "{ctx}: expected loop variable name after 'for', got {}",
+                        other.describe()
+                    ))
                 }
-                let cur_val = start + (idx as i64) * step;
-                self.vars.insert(var_name.clone(), Val::Num(cur_val as f64));
-                self.pos = body_start;
-                let item = self.parse_pipe()?;
-                if self.pos != for_pos {
-                    return Err(format!(
-                        "line {}: unexpected {} before 'for' in list comprehension",
-                        self.line(),
-                        self.peek().describe()
-                    ));
-                }
-                out.push(item);
+            };
+            match self.bump() {
+                Tok::Ident(ref s) if s == "in" => {}
+                other => return Err(format!("{ctx}: expected 'in' after '{var_name}', got {}", other.describe())),
             }
-            Ok(out)
-        })();
+            let src_start = self.pos;
+            let src_end = self.find_comp_clause_end(src_start).ok_or(format!("{ctx}: missing closing ']'"))?;
+            if src_end == src_start {
+                return Err(format!("{ctx}: expected 'range(...)' or a list after 'in', got {}", self.toks[src_end].0.describe()));
+            }
+            if clauses.iter().any(|c| c.0 == var_name) {
+                return Err(format!("{ctx}: loop variable '{var_name}' is used by two 'for' clauses"));
+            }
+            clauses.push((var_name, src_start, src_end));
+            self.pos = src_end;
+            if matches!(self.toks[src_end].0, Tok::RBracket) {
+                break;
+            }
+            if clauses.len() >= MAX_COMP_CLAUSES {
+                return Err(format!("{ctx}: more than {MAX_COMP_CLAUSES} 'for' clauses"));
+            }
+        }
+        let after_bracket = self.pos + 1;
 
-        match prev_var {
-            Some(v) => {
-                self.vars.insert(var_name, v);
-            }
-            None => {
-                self.vars.remove(&var_name);
+        let saved: Vec<Option<Val>> = clauses.iter().map(|c| self.vars.get(&c.0).cloned()).collect();
+        let mut out = Vec::new();
+        let eval_res = self.eval_comp_clause(&clauses, 0, body_start, for_pos, &ctx, &mut out);
+        for ((var_name, _, _), prev) in clauses.iter().zip(saved) {
+            match prev {
+                Some(v) => {
+                    self.vars.insert(var_name.clone(), v);
+                }
+                None => {
+                    self.vars.remove(var_name);
+                }
             }
         }
         self.pos = after_bracket;
-        Ok(Val::List(eval_res?))
+        eval_res?;
+        Ok(Val::List(out))
+    }
+
+    /// The values one `for` clause runs through: `range(...)` counts, anything else must be a list.
+    fn comp_clause_items(&mut self, src_start: usize, src_end: usize, ctx: &str) -> Result<Vec<Val>, String> {
+        self.pos = src_start;
+        let is_range = matches!(&self.toks[src_start].0, Tok::Ident(s) if s == "range")
+            && matches!(self.toks.get(src_start + 1).map(|t| &t.0), Some(Tok::LParen));
+        let items = if is_range {
+            self.pos += 1;
+            let (r_pos, r_kw) = self.parse_call_args()?;
+            if !r_kw.is_empty() {
+                return Err(format!("{ctx}: range() accepts positional arguments only"));
+            }
+            let (start, stop, step) = match r_pos.len() {
+                1 => (0i64, whole_int(r_pos[0].as_num(ctx)?, ctx)?, 1i64),
+                2 => (
+                    whole_int(r_pos[0].as_num(ctx)?, ctx)?,
+                    whole_int(r_pos[1].as_num(ctx)?, ctx)?,
+                    1i64,
+                ),
+                3 => (
+                    whole_int(r_pos[0].as_num(ctx)?, ctx)?,
+                    whole_int(r_pos[1].as_num(ctx)?, ctx)?,
+                    whole_int(r_pos[2].as_num(ctx)?, ctx)?,
+                ),
+                n => return Err(format!("{ctx}: range() takes 1 to 3 arguments, got {n}")),
+            };
+            if step == 0 {
+                return Err(format!("{ctx}: range() step must not be 0"));
+            }
+            let count: i64 = if step > 0 {
+                if stop <= start {
+                    0
+                } else {
+                    (stop - start + step - 1) / step
+                }
+            } else if stop >= start {
+                0
+            } else {
+                (start - stop + (-step) - 1) / (-step)
+            };
+            if count as usize > MAX_COMP_ITERS {
+                return Err(format!("{ctx}: range count ({count}) exceeds limit ({MAX_COMP_ITERS})"));
+            }
+            (0..count).map(|idx| Val::Num((start + idx * step) as f64)).collect()
+        } else {
+            match self.parse_pipe()? {
+                Val::List(items) if items.len() > MAX_COMP_ITERS => {
+                    return Err(format!("{ctx}: list length ({}) exceeds limit ({MAX_COMP_ITERS})", items.len()));
+                }
+                Val::List(items) => items,
+                _ => return Err(format!("{ctx}: expected 'range(...)' or a list after 'in'")),
+            }
+        };
+        if self.pos != src_end {
+            return Err(format!("line {}: unexpected {} in list comprehension", self.line(), self.peek().describe()));
+        }
+        Ok(items)
+    }
+
+    fn eval_comp_clause(
+        &mut self,
+        clauses: &[(String, usize, usize)],
+        k: usize,
+        body_start: usize,
+        for_pos: usize,
+        ctx: &str,
+        out: &mut Vec<Val>,
+    ) -> Result<(), String> {
+        let (var_name, src_start, src_end) = &clauses[k];
+        for item in self.comp_clause_items(*src_start, *src_end, ctx)? {
+            self.comp_steps += 1;
+            if self.comp_steps > MAX_TOTAL_COMP_STEPS {
+                return Err(format!("{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS})"));
+            }
+            self.vars.insert(var_name.clone(), item);
+            if k + 1 < clauses.len() {
+                self.eval_comp_clause(clauses, k + 1, body_start, for_pos, ctx, out)?;
+                continue;
+            }
+            self.pos = body_start;
+            let item = self.parse_pipe()?;
+            if self.pos != for_pos {
+                return Err(format!(
+                    "line {}: unexpected {} before 'for' in list comprehension",
+                    self.line(),
+                    self.peek().describe()
+                ));
+            }
+            out.push(item);
+        }
+        Ok(())
     }
 
     fn eval_macro_call(
