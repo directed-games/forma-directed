@@ -171,4 +171,6 @@ Add new entries at the top. Give the date, what was seen, the number, and what c
 - **2026-12-06, corner views.** See "What does not work".
 - **Not yet tested:** generating all views as one sheet for consistency and splitting it;
   the order to generate views in, and whether feeding accepted views back as inputs helps;
-  a declared size in `refs.json`; a multi-view model that keeps the camera fixed.
+  a declared size in `refs.json`; a multi-view model that keeps the camera fixed; a studio-lit
+  path-traced render (for example Jolteon, `--sheet 4view --strict`) as the lit check in review
+  step 5, beside the concept view.
