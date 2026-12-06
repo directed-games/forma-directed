@@ -313,7 +313,70 @@ section(flange, 0.0)
   const topViewBytes = await renderPng(twoPartCode, 128, { scene: true, view: "top", strict: true });
   assert.equal(topViewBytes[0], 0x89);
   assert.equal(topViewBytes[1], 0x50);
-  console.log("PASS 3/5: CLI bin/forma.mjs (eval --strict, --unit mm, --scene, --view, exit codes, .glb/.png/.svg)");
+  // Free-camera render: the native CLI's camera flags, messages and exit codes.
+  const camPng = join(tmp, "cam.png");
+  const pngSize = (bytes) => [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  execFileSync(
+    process.execPath,
+    [cli, "render", "--scene", "--yaw", "30", "--pitch", "20", "--camera", "persp", "--fov", "40", "--width", "200", "--height", "120", "--out", camPng],
+    { input: twoPartCode, encoding: "utf-8" }
+  );
+  const camBytes = readFileSync(camPng);
+  assert.deepEqual([camBytes[0], camBytes[1]], [0x89, 0x50]);
+  assert.deepEqual(pngSize(camBytes), [200, 120], "--width and --height set the picture size");
+  const camPng2 = join(tmp, "cam2.png");
+  execFileSync(process.execPath, [cli, "eval", "--scene", "--yaw", "120", "--pitch", "20", "--size", "96", "--render", camPng2], { input: twoPartCode, encoding: "utf-8" });
+  const camBytes2 = readFileSync(camPng2);
+  assert.deepEqual(pngSize(camBytes2), [96, 96], "--size sets both sides of a camera render");
+  const camRun = (flags) => {
+    try {
+      execFileSync(process.execPath, [cli, ...flags], { input: twoPartCode, stdio: "pipe" });
+      return [0, ""];
+    } catch (err) {
+      return [err.status, String(err.stderr)];
+    }
+  };
+  const badCam = join(tmp, "bad-cam.png");
+  for (const [flags, message] of [
+    [["render", "--yaw", "30", "--view", "iso", "--out", badCam], "--view picks a preset of the 4-view sheet"],
+    [["render", "--fov", "0", "--out", badCam], "ERR: --fov must be greater than 0, got '0'"],
+    [["render", "--yaw", "left", "--out", badCam], "ERR: --yaw expects a number, got 'left'"],
+    [["render", "--camera", "fisheye", "--out", badCam], "ERR: --camera must be ortho or persp, got 'fisheye'"],
+    [["render", "--size", "64", "--width", "80", "--out", badCam], "--size sets both sides of the picture"],
+    [["render", "--out", badCam, "--pitch"], "--pitch requires a value"],
+    [["eval", "--yaw", "10"], "camera flags need a PNG target"],
+  ]) {
+    const [code, stderr] = camRun(flags);
+    assert.equal(code, 2, `${flags.join(" ")} must be a usage error, got ${code}: ${stderr}`);
+    assert.ok(stderr.includes(message), `${flags.join(" ")}: ${stderr}`);
+  }
+  // An option that cannot take effect is found when the picture is drawn: exit 1, as native.
+  const [distCode, distErr] = camRun(["render", "--distance", "5", "--out", badCam]);
+  assert.equal(distCode, 1, distErr);
+  assert.ok(distErr.includes("ERR: render failed:"), distErr);
+  assert.throws(() => statSync(badCam), "a refused camera render writes no file");
+
+  // The same camera through the library: one-shot helper, session method, option check.
+  const libCam = await renderPng(twoPartCode, 96, { scene: true, strict: true, camera: { yaw: 120, pitch: 20 } });
+  assert.ok(Buffer.from(libCam).equals(camBytes2), "renderPng({ camera }) draws what the CLI draws");
+  const camEngine = await loadForma();
+  const camSession = camEngine.createSession();
+  try {
+    camSession.eval(twoPartCode, { strict: true });
+    const fixed = { camera: "ortho", yaw: 30, pitch: 20, orthoScale: 6, target: [1.5, 0, 0], width: 160, height: 100, ss: 2 };
+    const whole = camSession.renderCameraPngBytes(fixed, { scene: true });
+    const onePart = camSession.renderCameraPngBytes(fixed, { part: "a" });
+    assert.deepEqual(pngSize(Buffer.from(whole)), [160, 100]);
+    assert.ok(!Buffer.from(whole).equals(Buffer.from(onePart)), "the scene and one part are different pictures");
+    assert.ok(Buffer.from(whole).equals(Buffer.from(camSession.renderCameraPngBytes({ ...fixed, "ortho-scale": 6, orthoScale: undefined }, { scene: true }))), "flag-style keys work too");
+    assert.throws(() => camSession.renderCameraPngBytes({ yaw: 30, zoom: 2 }), /unknown view option 'zoom'/);
+    assert.throws(() => camSession.renderCameraPngBytes({ yaw: 30 }, { part: "nope" }), /nope/);
+  } finally {
+    camSession.free();
+  }
+  camEngine.checkCameraOptions({ yaw: 30, sun: "camera-left", ground: "none", shadows: false });
+  assert.throws(() => camEngine.checkCameraOptions({ ss: 9 }), /ss expects 1, 2, 3 or 4/);
+  console.log("PASS 3/5: CLI bin/forma.mjs (eval --strict, --unit mm, --scene, --view, camera flags, exit codes, .glb/.png/.svg)");
 
   // 3. Test every recipe inside SKILL.md via npm WASM CLI + verify packaged docs/llms.txt links (#102, #103)
   const skillMd = readFileSync(join(ROOT, "SKILL.md"), "utf-8");

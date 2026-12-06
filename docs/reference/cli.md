@@ -35,7 +35,7 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 | `--render <path.png>` | None | Yes | Yes | Render PNG preview alongside `eval`. |
 | `--view <view>` | `quad` | Yes | Yes | Camera view for `--render` / `render`: `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
 | `--size <px>` | `512` | Yes | Yes | Output PNG dimension in pixels (`quad` renders 4-view preview at `size`). |
-| `--yaw`, `--pitch`, `--camera`, ... | None | Yes | No | Camera flags: any of them switches `--render` / `render` from the preview sheet to one free camera (see [Camera render](#camera-render-native-only)). Cannot be combined with `--view`. |
+| `--yaw`, `--pitch`, `--camera`, ... | None | Yes | Yes | Camera flags: any of them switches `--render` / `render` from the preview sheet to one free camera (see [Camera render](#camera-render)). Cannot be combined with `--view`. |
 | `--draw <path.svg>` | None | Yes | Yes | Emit 3-view orthographic SVG engineering drawing. |
 | `[file\|-]` | stdin | Yes | Yes | Script file path; reads stdin when omitted or `-`. |
 
@@ -46,9 +46,9 @@ Forma ships two command-line executables backed by the same `forma-lang` and `fo
 - Native: `forma render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 - WASM: `forma-3d render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 
-### Camera render (native only)
+### Camera render
 
-`forma render [--scene] --yaw 45 --pitch 20 [camera flags] --out view.png [file|-]`, or the same flags with `eval --render view.png`.
+`forma render [--scene] --yaw 45 --pitch 20 [camera flags] --out view.png [file|-]`, or the same flags with `eval --render view.png`. `forma-3d` takes the same flags and draws the same picture (a few pixels may differ by rounding); from JavaScript, `session.renderCameraPngBytes({ yaw: 45, pitch: 20 }, { scene: true })` or `renderPng(code, 512, { scene: true, camera: { yaw: 45, pitch: 20 } })`.
 
 One PNG from a free camera, for comparing a model against a reference image from the same angle. It shades with smooth normals, metallic/roughness, emission, a sun with soft shadows and a sky fill. The same script and flags always give the same bytes.
 
@@ -106,7 +106,7 @@ Automatic framing changes when the model's bounds change. To keep the framing id
 | In-script `units("mm")` declaration | Yes | Yes | Portable across every runtime surface. |
 | CLI `--unit` / `-u` flag | Yes | Yes | Sets initial unit before evaluating the script. |
 | CLI `--view` single-angle PNG flag | Yes | Yes | Both CLIs support `quad`, `front`, `back`, `right`, `left`, `top`, `iso`. |
-| CLI camera flags (`--yaw`, `--pitch`, `--camera`, ...) | Yes | No | Free-camera PNG render; not yet exported from the WASM module or wired into `bin/forma.mjs`. |
+| CLI camera flags (`--yaw`, `--pitch`, `--camera`, ...) | Yes | Yes | Free-camera PNG render; the WASM module parses the flags with the native code (`forma_session_render_camera`), so values and errors are the same; the pictures agree but for a few pixels of floating-point rounding. |
 | `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.png`, `.svg` | Yes | Yes | Identical exporters and software rasterizer. |
 | `.blend` stock-Blender bridge export | Yes | Yes (Node CLI/MCP) | Uses local Blender (`BLENDER_BIN` or `blender` on `PATH`). |
 | Built-in `mcp` subcommand | Separate binary (`forma-mcp`) | Yes (`forma-3d mcp`) | Native builds separate `forma` and `forma-mcp` binaries. |

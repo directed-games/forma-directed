@@ -155,6 +155,58 @@ export interface EvalOptions extends SessionEvalOptions {
   wasm?: WasmSource;
 }
 
+/** A direction, point or colour: `[x, y, z]` or `"x,y,z"`. */
+export type FormaVec3 = [number, number, number] | string;
+
+/**
+ * Free-camera options, the CLI camera flags (`forma render --yaw 45 --pitch 20 ...`). Keys may
+ * also be written as the flags themselves (`"ortho-scale"`). Values out of range, and options
+ * that cannot take effect (`distance` with `ortho`, `orthoScale` with `persp`, `groundZ` without
+ * `ground`), are errors.
+ */
+export interface FormaCameraOptions {
+  /** Projection (default `"ortho"`). */
+  camera?: "ortho" | "persp";
+  /** Where the camera stands around Z, degrees: 0 on -Y looking toward +Y (front), 90 on -X, 180 on +Y. Default 45. */
+  yaw?: number;
+  /** Elevation in degrees; 90 looks straight down. */
+  pitch?: number;
+  /** Margin when the camera frames the model itself (default 1.1). */
+  fit?: number;
+  /** Point the camera looks at (default: the framed centre). */
+  target?: FormaVec3;
+  /** `ortho`: world units across the longer side of the picture. */
+  orthoScale?: number;
+  /** `persp`: vertical field of view in degrees, 1 to 170 (default 35). */
+  fov?: number;
+  /** `persp`: camera distance from the target. */
+  distance?: number;
+  /** Direction toward the sun, or `"camera-left"` (default) to turn it with the camera. */
+  sun?: FormaVec3 | "camera-left";
+  sunColor?: FormaVec3;
+  sunStrength?: number;
+  /** Angular size of the sun in degrees: larger gives softer shadows. */
+  sunAngle?: number;
+  sky?: FormaVec3;
+  skyStrength?: number;
+  /** Colour of a ground plane, or `"none"`. */
+  ground?: FormaVec3 | "none";
+  groundZ?: number;
+  /** Exposure in stops. */
+  exposure?: number;
+  /** Samples per pixel side, 1 to 4. */
+  ss?: 1 | 2 | 3 | 4;
+  shadows?: boolean;
+  /** Picture width and height in pixels (16 to 4096); `size` sets both. */
+  width?: number;
+  height?: number;
+  size?: number;
+  [flag: string]: unknown;
+}
+
+/** Every camera option, by its CLI flag name without the dashes. */
+export declare const CAMERA_OPTION_KEYS: readonly string[];
+
 export interface ExportOptions extends EvalOptions {
   /** Named part to export (defaults to the last assigned part). */
   part?: string;
@@ -164,6 +216,8 @@ export interface ExportOptions extends EvalOptions {
   size?: number;
   /** Camera view for PNG renders (`quad|front|back|right|left|top|iso`, default `"quad"`). */
   view?: FormaRenderView | string;
+  /** PNG only: render one picture from this free camera instead of the preview sheet. */
+  camera?: FormaCameraOptions;
 }
 
 export interface EngineSpecOptions {
@@ -207,6 +261,11 @@ export class FormaSession {
   exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;
   /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
   exportViewPngBytes(opts?: { part?: string; size?: number; view?: FormaView | string; scene?: boolean }): Uint8Array;
+  /**
+   * Render one PNG from a free camera (smooth shading, materials, sun with soft shadows, sky
+   * light): the named part, the last part, or with `scene: true` every part and instance.
+   */
+  renderCameraPngBytes(camera?: FormaCameraOptions, opts?: { part?: string; scene?: boolean }): Uint8Array;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;
   /** Compute topological & spatial invariants for the current or named part. */
@@ -225,6 +284,8 @@ export class FormaEngine {
   /** Return an on-demand domain spec (`deform|curves|uv|remesh|scene|lang`). */
   specTopic(topic: string): string;
   /** Create a new stateful modeling session. */
+  /** Check free-camera options without rendering; throws for the first one that is wrong. */
+  checkCameraOptions(camera?: FormaCameraOptions): void;
   createSession(): FormaSession;
 }
 

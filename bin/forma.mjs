@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { extname } from "node:path";
-import { loadForma } from "../lib/index.mjs";
+import { CAMERA_OPTION_KEYS, loadForma } from "../lib/index.mjs";
 import { writeBlendFromGlbBytes } from "./blend-bridge.mjs";
 
 const VERSION = JSON.parse(
@@ -21,6 +21,7 @@ function printHelp() {
       `  forma-3d eval [--scene] [--out FILE] [--render PNG] [--view VIEW] [--size 512] [--draw SVG] [--unit UNIT] [--strict|--no-strict] [--critique] [--raw-box] [--pivot origin|center|base] [--smooth DEG] [--json] [--dialect pipe|compact] [file|-]\n` +
       `  forma-3d lint [--unit UNIT] [--strict|--no-strict] [--raw-box] [--json] [--dialect pipe|compact] [file|-]\n` +
       `  forma-3d render [--scene] [--size 512] [--view quad|front|back|right|left|top|iso] --out preview.png [file|-]\n` +
+      `  forma-3d render [--scene] --yaw 45 --pitch 20 [camera flags] --out view.png [file|-]\n` +
       `  forma-3d draw [--scene] --out blueprint.svg [file|-]\n` +
       `  forma-3d spec [--dialect pipe|compact] [--topic deform|curves|uv|remesh|scene] [--gbnf]\n` +
       `  forma-3d mcp\n` +
@@ -40,6 +41,14 @@ function printHelp() {
       `EXAMPLES:\n` +
       `  forma-3d eval --scene --out scene.glb --render preview.png scene.forma\n` +
       `  forma-3d spec --topic deform   # also: curves, uv, remesh, scene\n\n` +
+      `EXIT CODES:\n` +
+      `CAMERA RENDER (any of these flags switches --render / 'forma-3d render' from the 4-view sheet to one camera):\n` +
+      `  --camera ortho|persp   --yaw DEG (0 = from -Y, 90 = from -X)   --pitch DEG (elevation; 90 = top down)\n` +
+      `  --size N | --width W --height H   --fit 1.1   --target x,y,z\n` +
+      `  --ortho-scale S (world units across the longer side)   --fov 35   --distance D (persp)\n` +
+      `  --sun camera-left|x,y,z  --sun-color r,g,b  --sun-strength 4.5  --sun-angle 5  --shadows true|false\n` +
+      `  --sky r,g,b  --sky-strength 0.9  --ground none|r,g,b  --ground-z Z  --exposure STOPS  --ss 1..4\n` +
+      `  Fix --target with --ortho-scale (or --distance) to keep the framing identical between runs.\n\n` +
       `EXIT CODES:\n` +
       `  0  Success\n` +
       `  1  Script, I/O, or export error\n` +
@@ -136,6 +145,10 @@ async function main() {
   let drawPath = null;
   let renderSize = 512;
   let renderView = "quad";
+  let sizeGiven = false;
+  let viewGiven = false;
+  // Camera flags in the order given, as [key, value]; null until one is seen.
+  let camera = null;
   let inFile = null;
 
   for (let i = 1; i < args.length; i++) {
@@ -160,8 +173,13 @@ async function main() {
         usageErr(`invalid --size '${raw}': expected positive integer`);
       }
       renderSize = parsed;
+      sizeGiven = true;
     } else if (a === "--view") {
       renderView = requireVal(args, i++, a, "value (quad|front|back|right|left|top|iso)");
+      viewGiven = true;
+    } else if (a.startsWith("--") && a !== "--size" && CAMERA_OPTION_KEYS.includes(a.slice(2))) {
+      if (i + 1 >= args.length) usageErr(`${a} requires a value`);
+      (camera ??= []).push([a.slice(2), args[++i]]);
     } else if (a === "--strict") {
       strict = true;
     } else if (a === "--no-strict") {
@@ -196,6 +214,27 @@ async function main() {
 
   if (cmd === "render" && !renderPath) {
     usageErr("'forma-3d render' requires '--out preview.png'");
+  }
+  if (camera !== null) {
+    if (viewGiven) {
+      usageErr("--view picks a preset of the 4-view sheet and cannot be combined with camera flags (--yaw, --pitch, --camera, ...)");
+    }
+    if (!renderPath) {
+      usageErr("camera flags need a PNG target (--render view.png, or `forma-3d render --out view.png`)");
+    }
+    const cameraSizeGiven = camera.some(([key]) => key === "width" || key === "height");
+    if (sizeGiven && cameraSizeGiven) {
+      usageErr("--size sets both sides of the picture and cannot be combined with --width or --height");
+    }
+    if (sizeGiven) camera.push(["size", String(renderSize)]);
+    // Checked one at a time, in the order given, so the first wrong flag is the one reported.
+    for (let n = 1; n <= camera.length; n++) {
+      try {
+        engine.checkCameraOptions(camera.slice(0, n).map(([key, value]) => `${key}=${value}`).join("\n"));
+      } catch (err) {
+        usageErr(`--${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
   if (cmd === "draw" && !drawPath) {
     usageErr("'forma-3d draw' requires '--out blueprint.svg'");
@@ -243,9 +282,19 @@ async function main() {
       }
     }
     if (renderPath) {
-      const pngBytes = exportScene
-        ? session.exportScenePngBytes(renderSize, renderView)
-        : session.exportBytes("png", { size: renderSize, view: renderView });
+      let pngBytes;
+      if (camera !== null) {
+        try {
+          pngBytes = session.renderCameraPngBytes(camera.map(([key, value]) => `${key}=${value}`).join("\n"), { scene: exportScene });
+        } catch (err) {
+          process.stderr.write(`ERR: render failed: ${err instanceof Error ? err.message : String(err)}\n`);
+          process.exit(1);
+        }
+      } else {
+        pngBytes = exportScene
+          ? session.exportScenePngBytes(renderSize, renderView)
+          : session.exportBytes("png", { size: renderSize, view: renderView });
+      }
       await writeFile(renderPath, pngBytes);
     }
     if (drawPath) {

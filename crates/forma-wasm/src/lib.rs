@@ -741,6 +741,78 @@ pub unsafe extern "C" fn forma_session_export_scene_png_view(
     })
 }
 
+/// Camera options from text: one `key=value` per line, the keys being the CLI camera flags without
+/// their dashes (`yaw=45`, `ortho-scale=12`, `target=0,0,1`). The values are parsed by the same
+/// code as the native CLI's flags, so both report the same errors.
+fn parse_view_opts(text: &str) -> Result<forma_core::view::ViewOpts, String> {
+    let mut opts = forma_core::view::ViewOpts::default();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (key, val) = line.split_once('=').ok_or_else(|| format!("camera option '{line}' is not key=value"))?;
+        opts.set_opt(key.trim(), val.trim())?;
+    }
+    Ok(opts)
+}
+
+/// Check camera options (see [`forma_session_render_camera`]) without rendering: the result is
+/// empty, or the error for the first option that is wrong.
+///
+/// # Safety
+///
+/// When `opts_len > 0`, `opts_ptr` must be valid for reads of `opts_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn forma_camera_opts_check(opts_ptr: *const u8, opts_len: usize) -> u32 {
+    // SAFETY: Caller upholds the `# Safety` contract for `opts_ptr`/`opts_len`.
+    let checked = unsafe { read_utf8(opts_ptr, opts_len) }.and_then(|text| parse_view_opts(&text));
+    STATE.with(|st| match checked {
+        Ok(_) => st.borrow_mut().set_ok_str(""),
+        Err(e) => st.borrow_mut().set_err(e),
+    })
+}
+
+/// Render one PNG from a free camera: the named part, the last part, or with `is_scene` every
+/// part and instance. The options are `key=value` lines, as the native CLI's camera flags
+/// (`camera`, `yaw`, `pitch`, `fit`, `target`, `ortho-scale`, `fov`, `distance`, `sun`, `sky`,
+/// `ground`, `exposure`, `ss`, `width`, `height`, `size`, ...).
+///
+/// # Safety
+///
+/// When non-zero, `part_ptr`/`part_len` and `opts_ptr`/`opts_len` must be valid for reads of
+/// their respective byte lengths.
+#[no_mangle]
+pub unsafe extern "C" fn forma_session_render_camera(
+    id: u32,
+    part_ptr: *const u8,
+    part_len: usize,
+    is_scene: u32,
+    opts_ptr: *const u8,
+    opts_len: usize,
+) -> u32 {
+    // SAFETY: Caller upholds the `# Safety` contract for `part_ptr`/`part_len`.
+    let part_opt = match unsafe { read_utf8(part_ptr, part_len) } {
+        Ok(s) if !s.is_empty() => Some(s),
+        Ok(_) => None,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    // SAFETY: Caller upholds the `# Safety` contract for `opts_ptr`/`opts_len`.
+    let opts = match unsafe { read_utf8(opts_ptr, opts_len) }.and_then(|text| parse_view_opts(&text)) {
+        Ok(o) => o,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        let Some(scene) = s.sessions.get_mut(&id) else {
+            return s.set_err(format!("invalid session id {id}"));
+        };
+        match scene.render_camera_bytes(part_opt.as_deref(), is_scene != 0, &opts) {
+            Ok(bytes) => {
+                scene.mark_rendered();
+                s.set_ok_bytes(bytes)
+            }
+            Err(e) => s.set_err(e.to_string()),
+        }
+    })
+}
+
 /// Render a 1200x900 dimensioned engineering SVG blueprint of all named scene parts combined.
 #[no_mangle]
 pub extern "C" fn forma_session_export_scene_svg(id: u32) -> u32 {

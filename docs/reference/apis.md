@@ -51,7 +51,8 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 - `LoadFormaOptions`: `{ fresh?: boolean }` (`fresh: true` creates a new `WebAssembly.Instance` instead of reusing the cached engine).
 - `SessionEvalOptions`: `{ dialect?: FormaDialect; strict?: boolean; unit?: FormaUnit | string }` (`strict` defaults to `true`, `dialect` defaults to `"pipe"`).
 - `EvalOptions extends SessionEvalOptions`: adds `{ wasm?: WasmSource }`.
-- `ExportOptions extends EvalOptions`: adds `{ part?: string; size?: number }`.
+- `ExportOptions extends EvalOptions`: adds `{ part?: string; scene?: boolean; size?: number; view?: FormaRenderView; camera?: FormaCameraOptions }`.
+- `FormaCameraOptions`: the CLI camera flags in camel case (`{ camera?: "ortho" | "persp"; yaw?; pitch?; fit?; target?; orthoScale?; fov?; distance?; sun?; sunColor?; sunStrength?; sunAngle?; sky?; skyStrength?; ground?; groundZ?; exposure?; ss?; shadows?; width?; height?; size? }`); vectors and colours are `[x, y, z]` or `"x,y,z"`. See [Camera render](cli.md#camera-render).
 - `EngineSpecOptions`: `{ dialect?: FormaDialect; gbnf?: boolean }`; `SpecOptions extends EngineSpecOptions` adds `{ wasm?: WasmSource }`.
 - `TopicOptions`: `{ wasm?: WasmSource }`.
 - `FormaObservation`: `{ ok: boolean; elapsed_ms: number; parts: Record<string, FormaInvariants>; diff: string; warnings: string[]; text: string }`.
@@ -68,6 +69,8 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 - `session.tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string`: manages O(1) scene snapshots.
 - `session.exportBytes(format, opts?: { part?: string; size?: number }): Uint8Array`: exports a single part or visual render.
 - `session.exportSceneBytes(): Uint8Array`: exports all named parts as a multi-node `.glb` scene graph.
+- `session.renderCameraPngBytes(camera?: FormaCameraOptions, opts?: { part?: string; scene?: boolean }): Uint8Array`: one PNG from a free camera, as native `forma render --yaw ... --pitch ...` draws it.
+- `engine.checkCameraOptions(camera?: FormaCameraOptions): void`: throws for the first camera option that is wrong, without rendering.
 - `session.invariants(part?: string): FormaInvariants`: returns structured invariants for the specified or last-modified part.
 - `session.free(): void`: releases the WASM-allocated session handle.
 - **Trap recovery:** If any WASM call throws `WebAssembly.RuntimeError` (e.g. out-of-memory), `FormaEngine` automatically evicts itself from internal caches so subsequent calls instantiate a clean `WebAssembly.Instance`.
