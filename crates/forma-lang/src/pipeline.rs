@@ -620,7 +620,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
         "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
-        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "smooth", "rot", "rotate", "at", "center", "z0"],
+        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "smooth", "resample", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
         "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
@@ -2193,14 +2193,22 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
-                warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
                 let smooth = kw.get("smooth").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
-                if smooth {
-                    if thickness != 0.0 {
-                        return Err(format!("{ctx}: smooth=true builds a solid loft; it cannot be combined with a wall thickness"));
+                let resample = kw.get("resample").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(true);
+                if smooth && thickness != 0.0 {
+                    return Err(format!("{ctx}: smooth=true builds a solid loft; it cannot be combined with a wall thickness"));
+                }
+                if !resample {
+                    // The sections' own points are the wall vertices, so a point count has no meaning here.
+                    if kw.contains_key("segs") || kw.contains_key("segments") || pos.len() > 1 {
+                        return Err(format!("{ctx}: resample=false keeps each section's own points; remove segs"));
                     }
+                    forma_core::primitives::make_loft_own_points(&sections, thickness, align, smooth, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                } else if smooth {
+                    warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
                     forma_core::primitives::make_loft_ex(&sections, segs, true, op_id).map_err(|e| format!("{ctx}: {e}"))?
                 } else {
+                    warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
                     forma_core::primitives::make_loft_ext(&sections, segs, thickness, align, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 }

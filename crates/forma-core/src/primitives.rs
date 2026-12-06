@@ -485,29 +485,8 @@ pub fn make_pipe(r_out: f64, r_in: f64, height: f64, segs: usize, op_id: u32) ->
 /// Resample a closed 2D CCW polygon uniformly by perimeter arc-length to `n` vertices,
 /// phase-aligned so vertex 0 sits closest to angle 0 (+X from centroid) to prevent loft twist.
 fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)>, String> {
-    if pts_raw.len() < 3 {
-        return Err("loft profile requires at least 3 2D points".into());
-    }
-    for &(x, y) in pts_raw {
-        if !x.is_finite() || !y.is_finite() {
-            return Err("loft profile contains non-finite coordinates".into());
-        }
-    }
-    // Ensure CCW winding while keeping pts_raw[0] at index 0
-    let mut area2 = 0.0;
-    let m = pts_raw.len();
-    for i in 0..m {
-        let (x0, y0) = pts_raw[i];
-        let (x1, y1) = pts_raw[(i + 1) % m];
-        area2 += x0 * y1 - x1 * y0;
-    }
-    let pts: Vec<(f64, f64)> = if area2 < 0.0 {
-        let mut rev: Vec<(f64, f64)> = pts_raw.iter().rev().copied().collect();
-        rev.rotate_right(1);
-        rev
-    } else {
-        pts_raw.to_vec()
-    };
+    let pts = ccw_ring(pts_raw)?;
+    let m = pts.len();
     let mut cum = Vec::with_capacity(m + 1);
     let mut total = 0.0f64;
     cum.push(total);
@@ -535,6 +514,59 @@ fn resample_closed_2d(pts_raw: &[(f64, f64)], n: usize) -> Result<Vec<(f64, f64)
         sampled.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
     }
     Ok(sampled)
+}
+
+/// A closed 2D polygon in CCW order with `pts_raw[0]` still at index 0.
+fn ccw_ring(pts_raw: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, String> {
+    if pts_raw.len() < 3 {
+        return Err("loft profile requires at least 3 2D points".into());
+    }
+    for &(x, y) in pts_raw {
+        if !x.is_finite() || !y.is_finite() {
+            return Err("loft profile contains non-finite coordinates".into());
+        }
+    }
+    // Ensure CCW winding while keeping pts_raw[0] at index 0
+    let mut area2 = 0.0;
+    let m = pts_raw.len();
+    for i in 0..m {
+        let (x0, y0) = pts_raw[i];
+        let (x1, y1) = pts_raw[(i + 1) % m];
+        area2 += x0 * y1 - x1 * y0;
+    }
+    let pts: Vec<(f64, f64)> = if area2 < 0.0 {
+        let mut rev: Vec<(f64, f64)> = pts_raw.iter().rev().copied().collect();
+        rev.rotate_right(1);
+        rev
+    } else {
+        pts_raw.to_vec()
+    };
+    Ok(pts)
+}
+
+/// The point count every section shares, for a loft that keeps the sections' own points.
+fn own_ring_len(sections: &[(f64, Vec<(f64, f64)>)]) -> Result<usize, String> {
+    let n = sections.first().map_or(0, |(_, p)| p.len());
+    if let Some((_, other)) = sections.iter().find(|(_, p)| p.len() != n) {
+        return Err(format!(
+            "loft(resample=false) keeps each section's own points, so every section needs the same number of points (got {n} and {})",
+            other.len()
+        ));
+    }
+    if n < 3 {
+        return Err("loft profile requires at least 3 2D points".into());
+    }
+    Ok(n)
+}
+
+/// One ring of loft wall vertices: `segs` points spread evenly along the outline, or
+/// (`resample == false`) the section's own points, so its corners stay where they were drawn.
+fn loft_ring(prof: &[(f64, f64)], segs: usize, resample: bool) -> Result<Vec<(f64, f64)>, String> {
+    if resample {
+        resample_closed_2d(prof, segs)
+    } else {
+        ccw_ring(prof)
+    }
 }
 
 /// Cyclically rotate `curr` to minimize centered squared correspondence distance to `prev`.
@@ -594,6 +626,38 @@ pub fn make_loft_ext(
     align: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    loft_ruled(sections, segs, true, thickness, align, op_id)
+}
+
+/// Loft that keeps every section's own points instead of resampling the outline by arc length:
+/// point `i` of one section joins point `i` of the next (after `align`, when set), so a polygon
+/// keeps its corners and its exact area. Every section needs the same number of points.
+/// `smooth` curves the wall through the sections as in [`make_loft_ex`]; it needs `thickness == 0`.
+pub fn make_loft_own_points(
+    sections: &[(f64, Vec<(f64, f64)>)],
+    thickness: f64,
+    align: bool,
+    smooth: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if smooth && sections.len() >= 3 {
+        if thickness != 0.0 {
+            return Err("loft: smooth=true builds a solid loft; it cannot be combined with a wall thickness".into());
+        }
+        loft_smooth(sections, 0, false, op_id)
+    } else {
+        loft_ruled(sections, 0, false, thickness, align, op_id)
+    }
+}
+
+fn loft_ruled(
+    sections: &[(f64, Vec<(f64, f64)>)],
+    segs: usize,
+    resample: bool,
+    thickness: f64,
+    align: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if sections.len() < 2 {
         return Err("loft requires at least 2 (z, profile) sections".into());
     }
@@ -605,7 +669,7 @@ pub fn make_loft_ext(
             return Err("loft section z elevation must be finite".into());
         }
     }
-    let segs = segs.clamp(8, 128);
+    let segs = if resample { segs.clamp(8, 128) } else { own_ring_len(sections)? };
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
@@ -617,7 +681,7 @@ pub fn make_loft_ext(
 
     let mut rings_2d: Vec<(f64, Vec<(f64, f64)>)> = Vec::with_capacity(ordered.len());
     for (z, prof) in &ordered {
-        let mut resampled = resample_closed_2d(prof, segs)?;
+        let mut resampled = loft_ring(prof, segs, resample)?;
         if align {
             if let Some((_, prev)) = rings_2d.last() {
                 align_ring_to_prev(prev, &mut resampled);
@@ -757,7 +821,11 @@ pub fn make_loft_ex(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, smooth: bo
     if !smooth || sections.len() < 3 {
         return make_loft(sections, segs, op_id);
     }
-    let segs = segs.clamp(8, 128);
+    loft_smooth(sections, segs, true, op_id)
+}
+
+fn loft_smooth(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, resample: bool, op_id: u32) -> Result<PolyMesh, String> {
+    let segs = if resample { segs.clamp(8, 128) } else { own_ring_len(sections)? };
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
     let ns = ordered.len();
@@ -769,7 +837,7 @@ pub fn make_loft_ex(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, smooth: bo
     // grid[k][i] = point i of section k; points with the same i form one column up the wall.
     let mut grid: Vec<Vec<Vec3>> = Vec::with_capacity(ns);
     for (z, prof) in &ordered {
-        let resampled = resample_closed_2d(prof, segs)?;
+        let resampled = loft_ring(prof, segs, resample)?;
         grid.push(resampled.into_iter().map(|(x, y)| Vec3::new(x, y, *z)).collect());
     }
 

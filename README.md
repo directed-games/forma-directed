@@ -42,7 +42,7 @@ The first four rows are also offered upstream as pull requests.
 | `forma-ref` | Opt-in tool that gives each reference image (`front.png`, `top.png`, ...) a fixed camera: `measure` solves proportions across the views, `outline` and `hull` turn silhouettes into a starting solid, `compare` scores a script against every view | [#221](https://github.com/wrong-nebula/forma/pull/221) |
 | `forma-ref texture` | Projects the reference images onto the model as a base-colour texture and reports which texels were copied and which were filled in | not offered |
 | Assemblies | `group(a, b, ...)`: one part from closed solids that touch or overlap, with no boolean; strict mode accepts it. Adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37) | not offered |
-| Lofts | `loft(sections, smooth=true)`: the wall curves through every section. Adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37) | not offered |
+| Lofts | `loft(sections, smooth=true)`: the wall curves through every section (adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37)). `loft(sections, resample=false)`: the wall runs through each section's own points, so polygon sections keep their corners | not offered |
 | Free camera | `forma render --yaw --pitch --camera ortho|persp --target --distance` with metallic/roughness shading, sun, sky and shadows; fixed framing so two runs compare pixel for pixel. Adapted from upstream [#33](https://github.com/wrong-nebula/forma/pull/33) | not offered |
 
 ### 2. Open upstream pull requests merged here

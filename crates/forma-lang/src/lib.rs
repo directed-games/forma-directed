@@ -132,7 +132,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `nurbs([(x,y,z),...], degree=3, segs=32, weights=)` -> clamped Cox-de Boor NURBS 3D path\n\
              - `extrude2d(outer, z0, z1, holes=[[(x,y),...], ...])` -> watertight extrusion with inner holes (no booleans)\n\
              - `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` -> tapered/twisted 3D rail sweep\n\
-             - `loft(sections, smooth=true)` -> the wall curves through every section (3+ sections, distinct z) instead of straight spans: bottles, limbs, hulls"
+             - `loft(sections, smooth=true)` -> the wall curves through every section (3+ sections, distinct z) instead of straight spans: bottles, limbs, hulls
+             - `loft(sections, resample=false)` -> the wall runs through each section's own points (same count in every section, no segs): polygons keep their corners"
         ),
         "uv" | "normals" => Ok(
             "Forma-Pipe // Smooth Normals & LSCM UVs:\n\

@@ -32,7 +32,7 @@ Authoritative specification for Forma's two modeling dialects, semantic selector
 | `extrude2d` | `extrude2d([(x, y), ...], z0, z1, holes=)` | Watertight 2D polygon extrusion with optional inner hole loops. |
 | `pipe` | `pipe(ro, ri, h)` | Hollow cylinder (outer radius `ro`, inner radius `ri`). |
 | `gear` | `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` | Involute spur gear (tooth 0 on `+X`; meshing pair at center distance `m*(z1+z2)/2` with gear 2 rotated `180/z2` degrees when `z2` is even, `0` degrees when `z2` is odd). |
-| `loft` | `loft([(z, [(x, y), ...]), ...], smooth=false)` | Lofted solid between planar cross-sections at heights `z`. `smooth=true` curves the wall through every section (3 or more, distinct `z`) instead of running straight between them. |
+| `loft` | `loft([(z, [(x, y), ...]), ...], smooth=false, resample=true)` | Lofted solid between planar cross-sections at heights `z`. `smooth=true` curves the wall through every section (3 or more, distinct `z`) instead of running straight between them. By default each outline is resampled to `segs` evenly spaced points, which cuts the corners of a polygon; `resample=false` uses each section's own points instead (every section needs the same number of points, and `segs` is not accepted). |
 | `thread` | `thread(r0, r1, pitch, turns)` | Helical screw thread solid (`r0`/`r_minor`, `r1`/`r_major`). |
 | `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
 | `text3d` | `text3d("TEXT", height=0.5, depth=0.1)` | Watertight 3D extruded vector text (`size=` alias supported). |
