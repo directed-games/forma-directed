@@ -2206,7 +2206,7 @@ impl<'a> Parser<'a> {
                     forma_core::primitives::make_loft_own_points(&sections, thickness, align, smooth, op_id).map_err(|e| format!("{ctx}: {e}"))?
                 } else if smooth {
                     warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
-                    forma_core::primitives::make_loft_ex(&sections, segs, true, op_id).map_err(|e| format!("{ctx}: {e}"))?
+                    forma_core::primitives::make_loft_smooth(&sections, segs, align, op_id).map_err(|e| format!("{ctx}: {e}"))?
                 } else {
                     warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
                     forma_core::primitives::make_loft_ext(&sections, segs, thickness, align, op_id)

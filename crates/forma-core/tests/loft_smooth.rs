@@ -94,3 +94,41 @@ fn smooth_loft_rejects_repeated_heights_and_keeps_section_order_free() {
     let shuffled = vec![up[2].clone(), up[0].clone(), up[1].clone()];
     assert_eq!(make_loft_ex(&up, 24, true, 1).unwrap().verts, make_loft_ex(&shuffled, 24, true, 1).unwrap().verts);
 }
+
+/// Found in review: the smooth loft skipped the ring alignment the ruled loft does, so a square
+/// (sampled from its first corner) and a circle (sampled from angle 0) were joined 45 degrees out
+/// of step and the wall came out twisted, with a third less volume than the ruled loft.
+#[test]
+fn sections_of_different_shapes_are_not_twisted() {
+    let secs = vec![(0.0, square(1.0)), (1.0, circle(1.2, 16)), (2.0, square(0.4))];
+    let ruled = assert_closed_solid(&make_loft(&secs, 32, 1).unwrap()).signed_volume;
+    let smooth = assert_closed_solid(&make_loft_ex(&secs, 32, true, 1).unwrap()).signed_volume;
+    assert!(smooth > ruled, "a wall bulging through the wide middle section holds more than the ruled one: {smooth} vs {ruled}");
+    // the same square listed from two different corners
+    let a = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let b = vec![(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+    let v = assert_closed_solid(&make_loft_ex(&[(0.0, a.clone()), (1.0, b), (2.0, a)], 24, true, 1).unwrap()).signed_volume;
+    assert!((v - 8.0).abs() < 1e-9, "{v}");
+}
+
+/// Found in review: one global spline with parameters proportional to z overshot without bound
+/// when two sections sat close together (a wall 1.6 wide from sections no wider than 1).
+#[test]
+fn the_wall_stays_between_neighbouring_sections() {
+    let secs = vec![(0.0, circle(0.95, 16)), (0.02, circle(1.0, 16)), (1.0, circle(1.0, 16))];
+    let m = make_loft_ex(&secs, 16, true, 1).unwrap();
+    assert_closed_solid(&m);
+    let widest = m.verts.iter().map(|v| v.x.hypot(v.y)).fold(0.0, f64::max);
+    assert!(widest <= 1.0 + 1e-9, "{widest}");
+    // a bottle: straight body, short shoulder, straight neck
+    let bottle = vec![(0.0, circle(1.0, 16)), (2.0, circle(1.0, 16)), (2.2, circle(0.3, 16)), (3.0, circle(0.3, 16))];
+    let m = make_loft_ex(&bottle, 16, true, 1).unwrap();
+    assert_closed_solid(&m);
+    for v in &m.verts {
+        let r = v.x.hypot(v.y);
+        assert!((0.3 - 1e-9..=1.0 + 1e-9).contains(&r), "radius {r} at z = {}", v.z);
+        if v.z <= 2.0 {
+            assert!((r - 1.0).abs() < 1e-9, "the body is straight: radius {r} at z = {}", v.z);
+        }
+    }
+}
