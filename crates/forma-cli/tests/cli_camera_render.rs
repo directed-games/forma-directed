@@ -13,7 +13,10 @@ fn run_forma(args: &[&str], stdin_data: &str) -> (i32, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn forma binary");
-    child.stdin.as_mut().expect("test setup").write_all(stdin_data.as_bytes()).expect("test setup");
+    // On a usage error forma exits before it reads the script, and the write then meets a closed pipe.
+    if let Err(e) = child.stdin.as_mut().expect("test setup").write_all(stdin_data.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let out = child.wait_with_output().expect("test setup");
     (
         out.status.code().unwrap_or(-1),
