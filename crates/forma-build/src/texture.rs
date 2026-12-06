@@ -29,9 +29,12 @@ const MIN_FACING: f64 = 0.35;
 const TIE: f64 = 0.8;
 /// A surface counts as in plain sight when some view faces it at least this much and nothing hides it.
 const SIGHT_FACING: f64 = 0.1;
-/// Reference pixels this close to the silhouette edge or to a nearer part are not used: they blend
-/// with the background or belong to the other part.
+/// Reference pixels this close to the silhouette edge or to an outline between a nearer and a
+/// farther surface are not used: they blend the two, or belong to the other one.
 const EDGE_GUARD: usize = 2;
+/// Texels between neighbouring UV islands, at least. Each island is drawn half a texel past its
+/// edge and a bilinear sample at the edge reads one texel past it.
+const ISLAND_GAP: f64 = 3.0;
 
 const EMPTY: u8 = 0;
 const SEEN: u8 = 1;
@@ -150,8 +153,9 @@ struct Cam<'a> {
     w: usize,
     h: usize,
     depth: Vec<f32>,
-    /// The nearest depth within `EDGE_GUARD` pixels.
+    /// The nearest and the farthest depth within `EDGE_GUARD` pixels.
     nearest: Vec<f32>,
+    farthest: Vec<f32>,
     safe: Mask,
     /// Model units per pixel.
     px: f64,
@@ -187,6 +191,7 @@ impl<'a> Cam<'a> {
             h,
             depth: vec![f32::INFINITY; w * h],
             nearest: Vec::new(),
+            farthest: Vec::new(),
             safe: view.mask.erode(EDGE_GUARD),
             px: (1.0 / scale.0).max(1.0 / scale.1),
             slack: 0.0015 * diag,
@@ -203,21 +208,31 @@ impl<'a> Cam<'a> {
                 }
             });
         }
-        // Minimum over a square window, one axis at a time.
+        // Minimum and maximum over a square window, one axis at a time.
         let g = EDGE_GUARD;
-        let mut rows = cam.depth.clone();
-        for y in 0..h {
-            for x in 0..w {
-                rows[y * w + x] = (x.saturating_sub(g)..=(x + g).min(w - 1)).map(|q| cam.depth[y * w + q]).fold(f32::INFINITY, f32::min);
+        let window = |start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
+            let mut rows = cam.depth.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    rows[y * w + x] = (x.saturating_sub(g)..=(x + g).min(w - 1)).map(|q| cam.depth[y * w + q]).fold(start, pick);
+                }
             }
-        }
-        cam.nearest = rows.clone();
-        for y in 0..h {
-            for x in 0..w {
-                cam.nearest[y * w + x] = (y.saturating_sub(g)..=(y + g).min(h - 1)).map(|q| rows[q * w + x]).fold(f32::INFINITY, f32::min);
+            let mut out = rows.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    out[y * w + x] = (y.saturating_sub(g)..=(y + g).min(h - 1)).map(|q| rows[q * w + x]).fold(start, pick);
+                }
             }
-        }
+            out
+        };
+        (cam.nearest, cam.farthest) = (window(f32::INFINITY, f32::min), window(f32::NEG_INFINITY, f32::max));
         Ok(cam)
+    }
+
+    /// Whether a pixel next to (`ix`, `iy`) shows a surface at depth `d`, give or take `tol`.
+    fn shown_beside(&self, ix: usize, iy: usize, d: f64, tol: f64) -> bool {
+        (iy.saturating_sub(1)..=(iy + 1).min(self.h - 1))
+            .any(|y| (ix.saturating_sub(1)..=(ix + 1).min(self.w - 1)).any(|x| (self.depth[y * self.w + x] as f64 - d).abs() <= tol))
     }
 
     /// Pixel position (continuous) and depth of a model point.
@@ -253,9 +268,16 @@ impl<'a> Cam<'a> {
         let slope = self.px * (1.0 - c * c).max(0.0).sqrt() / c;
         let eps = self.slack + 1.5 * slope;
         if d > self.depth[iy * self.w + ix] as f64 + eps {
-            return Look::Hidden;
+            // The pixel shows something nearer. A pixel holds one depth, and a part is drawn half
+            // a pixel past its outline, so a point within a pixel of a nearer part's outline lands
+            // in a pixel that shows the part. When the next pixel shows the point's own surface
+            // it is in plain sight, beside the outline, not behind the part.
+            return if self.shown_beside(ix, iy, d, eps + slope) { Look::Untrusted } else { Look::Hidden };
         }
-        if (self.nearest[iy * self.w + ix] as f64) < d - eps - 3.0 * slope - self.part_gap {
+        // An outline within the guard: of a nearer part across this surface, or of this surface
+        // against something well behind it. The pixels along it blend the two.
+        let step = eps + 3.0 * slope + self.part_gap;
+        if (self.nearest[iy * self.w + ix] as f64) < d - step || (self.farthest[iy * self.w + ix] as f64) > d + step {
             return Look::Untrusted;
         }
         // Seen. The colour comes from where this view draws the point, which an alignment rule may move.
@@ -279,7 +301,8 @@ enum Look {
     Away,
     /// Something nearer hides it.
     Hidden,
-    /// In plain sight, but the pixel is too close to the silhouette or to a nearer part's outline.
+    /// In plain sight, but the pixel is too close to the silhouette or to an outline between a
+    /// nearer and a farther surface.
     Untrusted,
     Colour([f64; 3]),
 }
@@ -385,6 +408,53 @@ fn spread(rgb: &mut [u8], state: &mut [u8], s: usize, target: u8, becomes: u8, p
     }
 }
 
+/// Colour every texel still `EMPTY` from the nearest coloured ones, so that no black is left to
+/// darken the island edges in the smaller mip levels. Each level of a pyramid averages the
+/// coloured texels of the level below; an empty texel takes the colour of the first level that
+/// has one over it.
+fn fill_empty(rgb: &mut [u8], state: &[u8], s: usize) {
+    // A cell: the sum of the colours in it and how many there are.
+    type Cell = ([u32; 3], u32);
+    // Per level: its side and its cells.
+    let mut levels: Vec<(usize, Vec<Cell>)> = Vec::new();
+    let base: Vec<Cell> = (0..s * s).map(|i| if state[i] == EMPTY { ([0; 3], 0) } else { ([0, 1, 2].map(|k| rgb[i * 3 + k] as u32), 1) }).collect();
+    levels.push((s, base));
+    while levels[levels.len() - 1].0 > 1 {
+        let (side, below) = &levels[levels.len() - 1];
+        let half = side.div_ceil(2);
+        let mut level = vec![([0u32; 3], 0u32); half * half];
+        for y in 0..*side {
+            for x in 0..*side {
+                let (c, n) = below[y * side + x];
+                if n > 0 {
+                    let cell = &mut level[(y / 2) * half + x / 2];
+                    // Each cell counts once, whatever it holds, so the sums stay small.
+                    cell.0 = [0, 1, 2].map(|k| cell.0[k] + c[k] / n);
+                    cell.1 += 1;
+                }
+            }
+        }
+        levels.push((half, level));
+    }
+    for i in (0..s * s).filter(|i| state[*i] == EMPTY) {
+        let (mut x, mut y) = (i % s, i / s);
+        for (side, level) in &levels[1..] {
+            (x, y) = (x / 2, y / 2);
+            let (c, n) = level[y * side + x];
+            if n > 0 {
+                rgb[i * 3..i * 3 + 3].copy_from_slice(&c.map(|v| (v / n) as u8));
+                break;
+            }
+        }
+    }
+}
+
+/// Side in pixels of a part's texture: by its share of the largest part's surface.
+fn texture_side(area: f64, largest: f64, size: usize) -> usize {
+    let want = size as f64 * (area / largest).sqrt();
+    (want.ceil() as usize).next_power_of_two().clamp(64.min(size), size)
+}
+
 impl RefSet {
     /// Bake this reference set onto `parts` (name and mesh, in model coordinates).
     pub fn bake(&self, parts: &[(&str, &PolyMesh)], opts: &BakeOptions) -> Result<Bake, String> {
@@ -398,14 +468,35 @@ impl RefSet {
             name: String,
             mesh: PolyMesh,
             tris: Vec<Tri>,
-            area: f64,
+            /// Texture side in pixels.
+            side: usize,
         }
+        let triangulated: Vec<PolyMesh> = parts
+            .iter()
+            .map(|(_, mesh)| {
+                let mut m = mesh.triangulated();
+                m.assembly = mesh.assembly;
+                m
+            })
+            .collect();
+        let surface = |m: &PolyMesh| -> f64 {
+            let area = |f: &forma_core::Face| (m.verts[f.verts[1]] - m.verts[f.verts[0]]).cross(m.verts[f.verts[2]] - m.verts[f.verts[0]]).len_sq().sqrt() / 2.0;
+            m.faces.iter().filter(|f| f.verts.len() == 3).map(area).filter(|a| a.is_finite()).sum()
+        };
+        let largest_surface = triangulated.iter().map(surface).fold(0.0, f64::max);
         let mut prepared: Vec<Prepared> = Vec::new();
-        for (name, mesh) in parts {
-            let mut m = mesh.triangulated();
-            m.assembly = mesh.assembly;
-            unwrap_lscm(&mut m, opts.angle_deg, opts.margin).map_err(|e| format!("part '{name}': {e}"))?;
-            let (mut tris, mut area) = (Vec::with_capacity(m.faces.len()), 0.0);
+        for ((name, _), mut m) in parts.iter().zip(triangulated) {
+            // The gap between islands is a share of the texture side; in a small texture the
+            // default is under a texel, and neighbouring islands would share texels.
+            let mut side = texture_side(surface(&m), largest_surface.max(1e-300), opts.size);
+            let margin = opts.margin.max((ISLAND_GAP / side as f64) as f32);
+            let stats = unwrap_lscm(&mut m, opts.angle_deg, margin).map_err(|e| format!("part '{name}': {e}"))?;
+            // The unwrap narrows the gap when there are many islands; a larger texture restores it.
+            let gap = (margin as f64).min(0.05).min((0.45 / stats.charts.max(1) as f64).sqrt());
+            while gap * (side as f64) < ISLAND_GAP - 1e-6 && side < opts.size {
+                side *= 2;
+            }
+            let mut tris = Vec::with_capacity(m.faces.len());
             for f in &m.faces {
                 if f.verts.len() != 3 || f.uvs.len() != 3 {
                     return Err(format!("part '{name}': the unwrap left a face without UVs"));
@@ -416,7 +507,6 @@ impl RefSet {
                 if len.is_nan() || len <= 1e-14 {
                     continue;
                 }
-                area += len / 2.0;
                 let colour = m.materials.get(f.mat_id as usize).map(|mat| mat.color).unwrap_or([0.8, 0.8, 0.8, 1.0]);
                 // Vertex colours multiply the material in linear light (glTF). The texture replaces
                 // both, so the colour a texel falls back to is their product.
@@ -437,7 +527,7 @@ impl RefSet {
             if tris.is_empty() {
                 return Err(format!("part '{name}' has no faces to texture"));
             }
-            prepared.push(Prepared { name: name.to_string(), mesh: m, tris, area });
+            prepared.push(Prepared { name: name.to_string(), mesh: m, tris, side });
         }
 
         let all: Vec<[Vec3; 3]> = prepared.iter().flat_map(|p| p.tris.iter().map(|t| t.p)).collect();
@@ -451,14 +541,12 @@ impl RefSet {
         let diag = (0..3).map(|a| (hi[a] - lo[a]).powi(2)).sum::<f64>().sqrt();
         let cams: Vec<Cam> = self.views.iter().map(|v| Cam::new(v, &self.align, &all, diag)).collect::<Result<_, _>>()?;
 
-        let largest = prepared.iter().map(|p| p.area).fold(0.0, f64::max);
         let mut used = vec![0usize; cams.len()];
         let mut counts = [0usize; 256];
         let (mut total_seen, mut total_covered) = (0usize, 0usize);
         let mut out = Vec::with_capacity(prepared.len());
         for part in prepared {
-            let want = opts.size as f64 * (part.area / largest).sqrt();
-            let s = (want.ceil() as usize).next_power_of_two().clamp(64.min(opts.size), opts.size);
+            let s = part.side;
             let mut rgb = vec![0u8; s * s * 3];
             let mut state = vec![EMPTY; s * s];
             let mut source = vec![0u8; s * s];
@@ -550,6 +638,7 @@ impl RefSet {
                 }
             }
             spread(&mut rgb, &mut state, s, EMPTY, GUTTER, 4);
+            fill_empty(&mut rgb, &state, s);
             out.push(BakedPart {
                 name: part.name,
                 mesh: part.mesh,

@@ -342,3 +342,171 @@ inst(_p, at=[(-1.5, -1.5, 1.1), (1.5, 1.5, 1.1)], name=\"post\")
     let nodes: Vec<&str> = doc["nodes"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
     assert!(nodes.contains(&"post_0") && nodes.contains(&"post_1") && nodes.contains(&"base"), "{nodes:?}");
 }
+
+fn bake_at(refs: &RefSet, scene: &Scene, size: usize) -> Bake {
+    let names = scene.part_names();
+    let parts: Vec<(&str, &PolyMesh)> = names.iter().map(|n| (n.as_str(), scene.get_part(n).expect("test setup").as_ref())).collect();
+    refs.bake(&parts, &BakeOptions { size, ..Default::default() }).expect("test setup")
+}
+
+fn pixel(img: &ViewImage, x: usize, y: usize) -> Rgb {
+    let o = (y * img.w as usize + x) * 3;
+    [img.rgb[o], img.rgb[o + 1], img.rgb[o + 2]]
+}
+
+#[test]
+fn the_wall_around_a_part_mounted_on_it_has_no_dark_ring() {
+    // Regression: a reference pixel holds one depth, so wall points within a pixel of the outline
+    // of a part mounted on the wall fall in a pixel that shows the part. They counted as hidden
+    // behind it at close range, which is a recess, and a dark line a pixel wide ran round the part.
+    let tmp = Tmp::new("ring");
+    draw(&tmp.0, "front", 4.0, 4.0, |u, v| if (u - 0.5).abs() < 0.125 && (v - 0.5).abs() < 0.125 { RED } else { BLUE });
+    let refs = RefSet::load(&tmp.0, &RefOptions::default()).unwrap();
+    let scene = scene_of("wall = box(4, 1, 4)\nblock = box(1, 0.4, 1) | move(0, -0.7, 0)\n");
+    let mut b = bake_at(&refs, &scene, 1024);
+    b.parts.retain(|p| p.name == "wall");
+    let (img, sources) = (b.render(0.0, 0.0, 480, WHITE), b.render_sources(0.0, 0.0, 480));
+    // The picture spans the wall and a border of 0.16; the block's left outline is at x = -0.5.
+    let edge = ((1.5 + 0.16) * img.w as f64 / 4.32) as usize;
+    let y = img.h as usize / 2;
+    for x in edge - 45..=edge - 2 {
+        assert!(near(pixel(&img, x, y), BLUE), "wall at x={x} (outline at {edge}) shows {:?}", pixel(&img, x, y));
+        assert_ne!(pixel(&sources, x, y), forma_build::texture::source_colour(forma_build::texture::SRC_RECESS), "wall at x={x} counts as a recess");
+    }
+    // Under the block the wall is still a recess.
+    assert_eq!(pixel(&sources, edge + 20, y), forma_build::texture::source_colour(forma_build::texture::SRC_RECESS));
+}
+
+#[test]
+fn a_part_takes_no_colour_from_what_lies_behind_its_outline() {
+    // Regression: where a part's outline crosses a reference pixel, the pixel is a blend of the
+    // part and what is behind it. The part's outermost texels copied it: a fringe in the colour
+    // of the wall. The block's outline runs through the middle of a pixel here (39 pixels wide).
+    let tmp = Tmp::new("fringe");
+    let half = 0.4875 / 4.0;
+    draw(&tmp.0, "front", 4.0, 4.0, |u, v| {
+        let d = (u - 0.5).abs().max((v - 0.5).abs());
+        if d < half - 0.003 {
+            RED
+        } else if d < half + 0.003 {
+            [115, 30, 115]
+        } else {
+            BLUE
+        }
+    });
+    let refs = RefSet::load(&tmp.0, &RefOptions::default()).unwrap();
+    let scene = scene_of("wall = box(4, 1, 4)\nblock = box(0.975, 0.4, 0.975) | move(0, -0.7, 0)\n");
+    let mut b = bake_at(&refs, &scene, 1024);
+    b.parts.retain(|p| p.name == "block");
+    let img = b.render(0.0, 0.0, 400, WHITE);
+    // The block fills the picture but for a border of 15 pixels.
+    for y in 18..img.h as usize - 18 {
+        for x in 18..img.w as usize - 18 {
+            assert!(near(pixel(&img, x, y), RED), "block face at ({x}, {y}) shows {:?}", pixel(&img, x, y));
+        }
+    }
+}
+
+const SIX_VIEWS: [(&str, f64, f64, Rgb, f64, f64); 6] = [("front", 2.0, 1.0, RED, 0.0, 0.0), ("back", 2.0, 1.0, GREEN, 180.0, 0.0), ("left", 3.0, 1.0, BLUE, 270.0, 0.0),
+                                                         ("right", 3.0, 1.0, YELLOW, 90.0, 0.0), ("top", 2.0, 3.0, MAGENTA, 180.0, 90.0), ("bottom", 2.0, 3.0, CYAN, 0.0, -90.0)];
+
+/// A 2 x 3 x 1 box under six references, each one flat colour.
+fn six_coloured_box(tag: &str, size: usize) -> (Tmp, Bake) {
+    let tmp = Tmp::new(tag);
+    for (name, w, h, c, _, _) in SIX_VIEWS {
+        draw(&tmp.0, name, w, h, |_, _| c);
+    }
+    let refs = RefSet::load(&tmp.0, &RefOptions::default()).expect("test setup");
+    let b = bake_at(&refs, &scene_of("a = box(2, 3, 1)\n"), size);
+    (tmp, b)
+}
+
+#[test]
+fn faces_keep_their_own_colour_in_a_small_texture() {
+    // Regression: the gap between UV islands was a share of the texture side, under half a texel
+    // in a 64 pixel texture, so neighbouring islands shared texels and each face took a rim of
+    // its neighbour's colour.
+    for size in [64, 128] {
+        let (_tmp, b) = six_coloured_box(&format!("small{size}"), size);
+        assert_eq!(b.parts[0].texture.w as usize, size);
+        for (name, _, _, c, yaw, pitch) in SIX_VIEWS {
+            let img = b.render(yaw, pitch, 200, WHITE);
+            // The face fills the picture but for a border of 4%; stay a tenth inside it.
+            for v in 0..=8 {
+                for u in 0..=8 {
+                    let (x, y) = ((img.w as f64 * (0.12 + 0.095 * u as f64)) as usize, (img.h as f64 * (0.12 + 0.095 * v as f64)) as usize);
+                    assert!(near(pixel(&img, x, y), c), "{size} px, {name} at ({x}, {y}) of {}x{}: {:?}, its reference is {c:?}", img.w, img.h, pixel(&img, x, y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_texture_has_no_black_between_its_islands() {
+    // Smaller mip levels average the islands with what lies between them; left black, that
+    // darkens every island edge seen from a distance.
+    let (_tmp, b) = six_coloured_box("mips", 256);
+    let tex = &b.parts[0].texture;
+    for (i, t) in tex.rgb.chunks_exact(3).enumerate() {
+        assert!(t.iter().any(|c| *c >= 100), "texel ({}, {}) is {t:?}", i % tex.w as usize, i / tex.w as usize);
+    }
+}
+
+#[test]
+fn the_glb_texture_read_through_its_uvs_shows_each_face_its_picture() {
+    // The other tests look at the bake through its own renderer. This one reads the file the way
+    // a viewer does: positions, TEXCOORD_0 and indices from the accessors, the PNG from its view.
+    let (_tmp, b) = six_coloured_box("glbuv", 256);
+    let glb = b.glb(&GlbOptions::new(true, Unit::Meter), false).unwrap();
+    let (doc, bin) = glb_chunks(&glb);
+    let view_bytes = |view: &serde_json::Value| -> &[u8] {
+        let at = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        &bin[at..at + view["byteLength"].as_u64().unwrap() as usize]
+    };
+    let floats = |accessor: u64, width: usize| -> Vec<Vec<f32>> {
+        let a = &doc["accessors"][accessor as usize];
+        assert_eq!(a["componentType"], 5126);
+        let view = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+        let bytes = &view_bytes(view)[a["byteOffset"].as_u64().unwrap_or(0) as usize..];
+        let stride = view["byteStride"].as_u64().map(|s| s as usize).unwrap_or(4 * width);
+        (0..a["count"].as_u64().unwrap() as usize).map(|i| (0..width).map(|k| f32::from_le_bytes(bytes[i * stride + 4 * k..i * stride + 4 * k + 4].try_into().unwrap())).collect()).collect()
+    };
+    let image = forma_build::png::decode(view_bytes(&doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize])).unwrap();
+    let mut faces_checked = 0;
+    for prim in doc["meshes"][0]["primitives"].as_array().unwrap() {
+        let (pos, uv) = (floats(prim["attributes"]["POSITION"].as_u64().unwrap(), 3), floats(prim["attributes"]["TEXCOORD_0"].as_u64().unwrap(), 2));
+        let ia = &doc["accessors"][prim["indices"].as_u64().unwrap() as usize];
+        let ibytes = &view_bytes(&doc["bufferViews"][ia["bufferView"].as_u64().unwrap() as usize])[ia["byteOffset"].as_u64().unwrap_or(0) as usize..];
+        let index = |i: usize| -> usize {
+            match ia["componentType"].as_u64().unwrap() {
+                5123 => u16::from_le_bytes(ibytes[2 * i..2 * i + 2].try_into().unwrap()) as usize,
+                5125 => u32::from_le_bytes(ibytes[4 * i..4 * i + 4].try_into().unwrap()) as usize,
+                other => panic!("index type {other}"),
+            }
+        };
+        for t in 0..ia["count"].as_u64().unwrap() as usize / 3 {
+            let v = [index(3 * t), index(3 * t + 1), index(3 * t + 2)];
+            let p = v.map(|i| [pos[i][0] as f64, pos[i][1] as f64, pos[i][2] as f64]);
+            let (e1, e2) = ([0, 1, 2].map(|k| p[1][k] - p[0][k]), [0, 1, 2].map(|k| p[2][k] - p[0][k]));
+            let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            // glTF is Y up: the model's -Y (front) is +Z here, its +X (left) stays +X, its +Z (top) is +Y.
+            let axis = (0..3).max_by(|a, b| n[*a].abs().total_cmp(&n[*b].abs())).unwrap();
+            let expected = match (axis, n[axis] > 0.0) {
+                (2, true) => RED,
+                (2, false) => GREEN,
+                (0, true) => BLUE,
+                (0, false) => YELLOW,
+                (1, true) => MAGENTA,
+                _ => CYAN,
+            };
+            // The texel under the middle of the triangle; glTF puts v = 0 at the top row of the image.
+            let (u, w) = ((uv[v[0]][0] + uv[v[1]][0] + uv[v[2]][0]) as f64 / 3.0, (uv[v[0]][1] + uv[v[1]][1] + uv[v[2]][1]) as f64 / 3.0);
+            let (x, y) = (((u * image.w as f64) as usize).min(image.w - 1), ((w * image.h as f64) as usize).min(image.h - 1));
+            let got: Rgb = image.rgba[(y * image.w + x) * 4..(y * image.w + x) * 4 + 3].try_into().unwrap();
+            assert!(near(got, expected), "triangle {t} facing axis {axis}: the texture shows {got:?} at uv ({u:.3}, {w:.3}), expected {expected:?}");
+            faces_checked += 1;
+        }
+    }
+    assert_eq!(faces_checked, 12);
+}

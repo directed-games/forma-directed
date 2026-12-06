@@ -172,10 +172,13 @@ only (8/16-bit gray, RGB, palette, alpha; not interlaced).
   parts get less). Each texel takes its colour from the view that faces it best *and* sees it:
   a surface hidden behind another part never takes that part's picture. Views that face a
   surface nearly equally are blended. What no view colours is made up: in plain sight but
-  without a pixel to trust (beside an outline, at a grazing angle) it takes its neighbours'
-  colour, a recess (an intake, the gap behind a mounted part) goes dark, the hidden face of a
-  thin part (a fin, a pod wall) takes the picture of its other face, the rest takes its
-  neighbours' colour or the part's mean. `--out DIR` (required) receives `model.glb` (textures
+  without a pixel to trust (at a grazing angle, or within two pixels of an outline, on either
+  side of it: the pixels along an outline blend the nearer surface with the farther one) it
+  takes its neighbours' colour, a recess (an intake, the gap behind a mounted part) goes dark,
+  the hidden face of a thin part (a fin, a pod wall) takes the picture of its other face, the
+  rest takes its neighbours' colour or the part's mean. UV islands are kept at least three
+  texels apart whatever the texture size, and the space between them is filled with the
+  nearest colours, so the texture can be mip-mapped without dark or foreign edges. `--out DIR` (required) receives `model.glb` (textures
   embedded, the part's other material values kept; `--unlit` marks the materials
   `KHR_materials_unlit`, since the pictures already contain their lighting), `textured.png`
   (each reference beside the textured model from the same camera), `turn.png` (four corner
