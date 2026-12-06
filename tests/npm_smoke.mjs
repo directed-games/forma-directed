@@ -27,6 +27,7 @@ try {
   assert.ok(/root\s+::=/.test(gbnf), "gbnf contains root rule");
   const deformTopic = await getSpecTopic("deform");
   assert.ok(deformTopic.includes("solidify"), "specTopic(deform) includes solidify");
+  assert.ok(deformTopic.includes("offset(d)"), "specTopic(deform) includes offset");
 
   const flangeCode = `
 flange = box(4, 2, 0.4)
@@ -38,6 +39,9 @@ section(flange, 0.0)
   const obs = await evalPipe(flangeCode, { strict: true });
   assert.equal(obs.ok, true);
   assert.ok(obs.text.includes("WT=ok") && obs.text.includes("NM=0"), obs.text);
+  // offset(d): every face plane moved by d; a 2 cube shrunk by 0.25 is a 1.5 cube.
+  const shrunk = await evalPipe("a = box(2, 2, 2) | offset(-0.25)", { strict: true });
+  assert.ok(shrunk.ok && shrunk.text.includes("vol=3.375"), shrunk.text);
 
   for (const fmt of ["glb", "step", "3mf", "stl", "obj"]) {
     const bytes = await exportMesh(flangeCode, fmt, { strict: true });

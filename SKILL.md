@@ -116,7 +116,7 @@ Minimize round-trips and output tokens by treating `Forma-Pipe` as a parametric 
   - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`.
   - `clearance(a, b)` — returns exact minimum 3D distance between parts `a` and `b`.
 - **Advanced Topics (load via `forma spec --topic <name>` or MCP `inspect({ topic })`):**
-  - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
+  - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `offset(d)` (grow or shrink a solid), `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
   - `uv`: `smooth(angle=35)`, `flat()`, `unwrap()`, `decimate(ratio=)`
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`

@@ -43,7 +43,7 @@ pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
              | "align_z0" | "align" | "on" | "place_on" | "mirror"
              | "pattern_linear" | "pattern_radial" | "array" | "radial"
              | "mat" | "material" | "color"
-             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
+             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform" | "offset"
              | "unwrap" | "uv" | "box_uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot" | "group"
 
 ident      ::= [a-zA-Z_] [a-zA-Z0-9_]*

@@ -464,7 +464,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "mat" | "material" => 5,
         "mirror" => 2,
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
-        "decimate" | "lod" | "remesh" | "group" | "box_uv" => 1,
+        "decimate" | "lod" | "remesh" | "group" | "box_uv" | "offset" => 1,
         "flat" => 0,
         "pivot" => 1,
         "smooth" | "unwrap" | "uv" => 2,
@@ -516,6 +516,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
     "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
     "solidify", "deform", "unwrap", "uv", "box_uv", "vcolor", "bake_color", "remesh", "bisect", "pivot", "group",
+    "offset",
 ];
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
@@ -677,6 +678,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "smooth" => &["angle", "weighted"],
         "pivot" => &["mode", "at"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
+        "offset" => &["d", "dist"],
         "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs"],
         "unwrap" | "uv" => &["angle", "margin"],
         "box_uv" => &["tile"],
@@ -2078,7 +2080,7 @@ impl<'a> Parser<'a> {
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial"
             | "mat" | "material" | "color"
-            | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
+            | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform" | "offset"
             | "unwrap" | "uv" | "box_uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
@@ -2482,9 +2484,9 @@ impl<'a> Parser<'a> {
         // subsurf, decimate, ...). Remeshing fuses the shells into one surface, so it does not.
         let was_group = mesh.assembly;
         // These rebuild a solid's surface and assume one closed shell: on a whole group, bevel welds
-        // members that touch into one non-manifold shell, and fillet, shell and solidify reject
-        // members that overlap. Each member is worked on its own and the group put back together.
-        if was_group && matches!(op_name, "bevel" | "fillet" | "shell" | "solidify") {
+        // members that touch into one non-manifold shell, and fillet, shell, solidify and offset
+        // reject members that overlap. Each member is worked on its own and the group put back together.
+        if was_group && matches!(op_name, "bevel" | "fillet" | "shell" | "solidify" | "offset") {
             let shells = mesh.split_shells();
             if shells.len() > 1 {
                 let mut out: Option<PolyMesh> = None;
@@ -2927,6 +2929,20 @@ impl<'a> Parser<'a> {
                     _ => forma_core::Pivot::parse(v.as_str(&ctx)?).map_err(|e| format!("{ctx}: {e}"))?,
                 });
                 Ok(mesh)
+            }
+            "offset" => {
+                let d = kw.get("d").or_else(|| kw.get("dist")).or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing distance"))?.as_num(&ctx)?;
+                let (out, report) = forma_core::offset::offset_solid(&mesh, d, op_id).map_err(|e| format!("{ctx}: {e}"))?;
+                // Worth a note when the topology changed, or a vertex of more than three planes had to
+                // be approximated by more than rounding.
+                if report.faces_removed > 0 || report.plane_error > 1e-9 * (1.0 + d.abs()) {
+                    self.scene.push_note(format!(
+                        "offset: {} face(s) closed up and were removed; planes moved by {} to within {:.1e}",
+                        report.faces_removed, d, report.plane_error
+                    ));
+                }
+                Ok(out)
             }
             "solidify" => {
                 let t = kw.get("t").or_else(|| kw.get("thickness")).or_else(|| pos.first())

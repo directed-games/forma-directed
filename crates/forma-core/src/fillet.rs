@@ -86,7 +86,7 @@ fn newell(pts: &[Vec3]) -> Vec3 {
 /// face) back into single polygons so corners are classified by real faces, not triangulation.
 /// A coplanar patch is only merged when its outline is a single simple loop; patches with holes
 /// stay as they are.
-fn merge_coplanar_faces(mesh: &PolyMesh) -> PolyMesh {
+pub(crate) fn merge_coplanar_faces(mesh: &PolyMesh) -> PolyMesh {
     let nf = mesh.faces.len();
     let normals: Vec<Vec3> = (0..nf).map(|fi| mesh.face_normal(fi)).collect();
     let adj = mesh.build_adjacency();

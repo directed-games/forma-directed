@@ -45,6 +45,7 @@ The first four rows are also offered upstream as pull requests.
 | List comprehensions | `[e for x in list]` and nested clauses (`for s in [-1, 1] for p in pts`), which shorten mirrored and repeated parts | `for i in range(n)` only |
 | Lofts | `loft(sections, smooth=true)`: the wall curves through every section and stays between neighbouring sections (adapted from upstream [#37](https://github.com/wrong-nebula/forma/pull/37)). `loft(sections, resample=false)`: the wall runs through each section's own points, so polygon sections keep their corners | not offered |
 | Free camera | `forma render --yaw --pitch --camera ortho|persp --target --distance` with metallic/roughness shading, sun, sky and shadows; fixed framing so two runs compare pixel for pixel. Adapted from upstream [#33](https://github.com/wrong-nebula/forma/pull/33) | not offered |
+| Offset | `solid \| offset(d)`: the whole solid grown or shrunk by moving every face plane `d`, with sharp edges; a feature narrower than the offset closes up, and an offset the shape cannot take is refused with the largest that works. Gives an evenly deep inner core for panel lines and liners, where shifting a copy six ways and intersecting leaves slanted faces 42% short. Not for a solid that is already bevelled along curved edges: offset first, bevel after | not offered |
 
 ### 2. Open upstream pull requests merged here
 
@@ -86,9 +87,9 @@ Measured on Windows x64, release build, against upstream `20fd619`:
 
 | | Upstream | This build |
 |---|---:|---:|
-| `forma.exe` | 3,323,392 bytes | 3,748,864 bytes (+13%) |
-| `forma-mcp.exe` | 3,392,000 bytes | 3,741,696 bytes (+10%) |
-| `wasm/forma.wasm` as committed | 1,323,081 bytes | 1,451,267 bytes (built without `wasm-opt`) |
+| `forma.exe` | 3,323,392 bytes | 3,791,872 bytes (+14%) |
+| `forma-mcp.exe` | 3,392,000 bytes | 3,784,704 bytes (+12%) |
+| `wasm/forma.wasm` as committed | 1,323,081 bytes | 1,503,931 bytes (built without `wasm-opt`) |
 | MCP tool schema, 4 tools, `o200k` tokens | 1,106 | 1,141 |
 | Dependencies of the core crates | unchanged | unchanged |
 
@@ -97,7 +98,8 @@ Measured on Windows x64, release build, against upstream `20fd619`:
 - `fillet` needs planar faces and corners where at most three edges meet, all convex or all concave. It returns an error
   on anything else; it does not clamp.
 - A seam blend (`fillet=` on a boolean) needs one simple closed seam, and a radius small enough that the blend lands on both faces: it returns an error when the blend would reach past the edge of a face or through a thin wall. Blend one joint at a time and lower the radius on an error.
-- Insetting a bevelled solid by intersecting shifted copies still fails at most depths. The engine has no true offset operation.
+- `offset(d)` moves planes and keeps edges sharp. It refuses a solid whose surface has strips of narrow faces that do not share a plane (a bevel or blend along a curved edge): offset the solid first and bevel it afterwards. Insetting such a solid by intersecting shifted copies still fails at most depths.
+- Where more than three faces meet in a point, `offset` puts the corner at the best fit of its moved planes and reports how far off that is (about a fifth of the distance at the worst corners of the test ship's hull).
 
 ## Features
 
