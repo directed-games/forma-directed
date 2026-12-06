@@ -217,3 +217,105 @@ fn scene_camera_render_covers_one_part_or_the_whole_scene() {
     assert!(s.render_camera_bytes(Some("missing"), false, &opts).is_err());
     assert!(Scene::new().render_camera_bytes(None, true, &opts).is_err());
 }
+
+fn at(mut m: forma_core::PolyMesh, x: f64, y: f64, z: f64) -> forma_core::PolyMesh {
+    m.translate(Vec3::new(x, y, z));
+    m
+}
+
+fn count(img: &ViewImage, pred: impl Fn([u8; 3]) -> bool) -> usize {
+    (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| pred(px(img, x, y))).count()
+}
+
+fn is_red(p: [u8; 3]) -> bool {
+    // the view transform desaturates bright colours, so a lit pure red comes out near (206, 76, 80)
+    p[0] > 90 && p[0] as u32 > 2 * p[1] as u32 && p[0] as u32 > 2 * p[2] as u32
+}
+
+/// Found in review: the depth test took view depth as linear across the screen, which it is not in
+/// perspective, so the middle of a long wall seen end-on tested as farther than the box behind it.
+#[test]
+fn a_long_wall_hides_what_stands_behind_it_in_perspective() {
+    // Eye at the origin looking along +Y; the wall runs away from the eye at x = 0.5 and the red
+    // box stands wholly behind it.
+    let wall = at(forma_core::primitives::make_box(0.1, 19.8, 2.0, 1), 0.5, 10.1, 0.0);
+    let hidden = painted(at(forma_core::primitives::make_box(1.0, 2.0, 1.0, 2), 1.5, 4.0, 0.0), "red", [1.0, 0.0, 0.0, 1.0]);
+    let opts = ViewOpts {
+        projection: Projection::Persp, yaw_deg: 0.0, pitch_deg: 0.0, target: Some(Vec3::new(0.0, 10.0, 0.0)), distance: Some(10.0),
+        fov_deg: 60.0, width: 128, height: 128, supersample: 1, shadows: false, ..Default::default()
+    };
+    let alone = render_view(&[&hidden], &opts).unwrap();
+    assert!(count(&alone, is_red) > 100, "the box is in frame when nothing hides it");
+    let img = render_view(&[&wall, &hidden], &opts).unwrap();
+    assert_eq!(count(&img, is_red), 0, "the box shows through the wall");
+}
+
+/// Found in review: a triangle with any corner behind the eye was dropped whole, so a floor seen
+/// from just above it vanished except for a line at its far edge.
+#[test]
+fn geometry_that_reaches_behind_the_eye_is_clipped_not_dropped() {
+    let floor = painted(forma_core::primitives::make_box(20.0, 20.0, 0.2, 1), "green", [0.0, 1.0, 0.0, 1.0]);
+    let opts = ViewOpts {
+        projection: Projection::Persp, yaw_deg: 0.0, pitch_deg: 20.0, target: Some(Vec3::new(0.0, 0.0, 0.1)), distance: Some(3.0),
+        fov_deg: 60.0, width: 96, height: 96, supersample: 1, shadows: false, ..Default::default()
+    };
+    let img = render_view(&[&floor], &opts).unwrap();
+    let green = |p: [u8; 3]| p[1] > 60 && p[1] as i32 > p[0] as i32 + 30 && p[1] as i32 > p[2] as i32 + 30;
+    // The eye is 1 above the floor and the horizon just above the middle: the lower half is floor.
+    let lower = (56..96u32).flat_map(|y| (0..96u32).map(move |x| (x, y))).filter(|&(x, y)| green(px(&img, x, y))).count();
+    assert_eq!(lower, 40 * 96, "floor pixels in the lower 40 rows");
+    assert!(green(px(&img, 48, 95)) && green(px(&img, 0, 95)) && green(px(&img, 95, 95)));
+}
+
+/// Found in review: `vcolor` showed in the preview sheet and in exports but not in camera renders.
+#[test]
+fn vertex_colours_tint_the_surface() {
+    let mut m = cube();
+    for f in &mut m.faces {
+        f.colors = vec![[1.0, 0.0, 0.0, 1.0]; f.verts.len()];
+    }
+    let opts = ViewOpts { width: 64, height: 64, supersample: 1, ..Default::default() };
+    let img = render_view(&[&m], &opts).unwrap();
+    assert!(is_red(px(&img, 32, 32)), "{:?}", px(&img, 32, 32));
+    // The colours multiply the material, as in glTF: red vertices on a blue material are black.
+    let img = render_view(&[&painted(m, "blue", [0.0, 0.0, 1.0, 1.0])], &opts).unwrap();
+    assert!(px(&img, 32, 32)[2] < 90, "only the sky's reflection is left: {:?}", px(&img, 32, 32));
+}
+
+/// Found in review: `inst(...)` copies were exported with the scene but left out of its renders.
+#[test]
+fn a_scene_render_includes_instances() {
+    let mut s = Scene::new();
+    s.set_part("base", forma_core::primitives::make_box(4.0, 4.0, 0.2, 1)).unwrap();
+    let opts = ViewOpts { yaw_deg: 30.0, pitch_deg: 30.0, width: 96, height: 96, supersample: 1, ..Default::default() };
+    let bare = forma_core::view::render_view(&[&**s.get_part("base").unwrap()], &opts).unwrap();
+    assert_eq!(count(&bare, is_red), 0);
+    let post = painted(forma_core::primitives::make_box(0.5, 0.5, 2.0, 2), "red", [1.0, 0.0, 0.0, 1.0]);
+    let places = [(-1.5, -1.5), (1.5, 1.5)].map(|(x, y)| forma_core::instancing::Trs::from_translation(Vec3::new(x, y, 1.1))).to_vec();
+    s.add_instances("post", post, places, None).unwrap();
+    let png = s.render_camera_bytes(None, true, &opts).unwrap();
+    assert_ne!(png, png_bytes(&bare), "the posts are missing from the scene render");
+    // Only the whole-scene render places them; a single named part is still rendered alone.
+    assert_eq!(s.render_camera_bytes(Some("base"), false, &opts).unwrap(), png_bytes(&bare));
+}
+
+/// Found in review: out-of-range values were clamped and options with no effect ignored.
+#[test]
+fn out_of_range_and_ineffective_options_are_errors() {
+    let mut o = ViewOpts::default();
+    for (key, val) in [("fov", "500"), ("fov", "0.5"), ("ss", "99"), ("ss", "1.5"), ("size", "4"), ("width", "15")] {
+        assert!(o.set_opt(key, val).is_err(), "{key}={val} should be rejected");
+    }
+    for (key, val) in [("fov", "170"), ("ss", "4"), ("size", "16")] {
+        o.set_opt(key, val).unwrap_or_else(|e| panic!("{key}={val}: {e}"));
+    }
+    let m = cube();
+    let run = |o: ViewOpts| render_view(&[&m], &ViewOpts { width: 32, height: 32, supersample: 1, ..o });
+    let e = run(ViewOpts { distance: Some(5.0), ..Default::default() }).unwrap_err();
+    assert!(e.contains("camera=persp"), "{e}");
+    let e = run(ViewOpts { projection: Projection::Persp, ortho_scale: Some(5.0), ..Default::default() }).unwrap_err();
+    assert!(e.contains("orthographic"), "{e}");
+    let e = run(ViewOpts { ground_z: Some(5.0), ground: None, ..Default::default() }).unwrap_err();
+    assert!(e.contains("ground=r,g,b"), "{e}");
+    assert!(run(ViewOpts { ground_z: Some(-1.0), ground: Some([0.5, 0.5, 0.5]), ..Default::default() }).is_ok());
+}

@@ -230,8 +230,13 @@ fn main() {
             if let Err(e) = eval_script(&mut scene, Dialect::Pipe, src.strip_prefix('\u{feff}').unwrap_or(&src)) {
                 fail(1, &e);
             }
-            let names = scene.part_names();
-            let meshes: Vec<&PolyMesh> = names.iter().map(|n| scene.get_part(n).expect("named part").as_ref()).collect();
+            let mut names = scene.part_names();
+            // `inst(...)` copies are part of the model: each is compared and textured where it stands.
+            let placed: Vec<(String, PolyMesh)> =
+                scene.placed_nodes().skip(names.len()).map(|n| (n.name.to_string(), n.trs.transform_mesh(n.mesh))).collect();
+            let mut meshes: Vec<&PolyMesh> = names.iter().map(|n| scene.get_part(n).expect("named part").as_ref()).collect();
+            names.extend(placed.iter().map(|p| p.0.clone()));
+            meshes.extend(placed.iter().map(|p| &p.1));
             if meshes.is_empty() {
                 fail(1, "the script produced no named parts");
             }

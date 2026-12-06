@@ -418,12 +418,21 @@ impl RefSet {
                 }
                 area += len / 2.0;
                 let colour = m.materials.get(f.mat_id as usize).map(|mat| mat.color).unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                // Vertex colours multiply the material in linear light (glTF). The texture replaces
+                // both, so the colour a texel falls back to is their product.
+                let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+                let srgb = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+                let tint = |k: usize| if f.colors.len() == 3 { f.colors.iter().map(|c| lin(c[k].clamp(0.0, 1.0))).sum::<f32>() / 3.0 } else { 1.0 };
                 tris.push(Tri {
                     p,
                     uv: [0, 1, 2].map(|k| [f.uvs[k][0] as f64, f.uvs[k][1] as f64]),
                     n: n * (1.0 / len),
-                    fallback: [0, 1, 2].map(|k| (colour[k].clamp(0.0, 1.0) * 255.0).round() as u8),
+                    fallback: [0, 1, 2].map(|k| (srgb(lin(colour[k].clamp(0.0, 1.0)) * tint(k)).clamp(0.0, 1.0) * 255.0).round() as u8),
                 });
+            }
+            // Left on the mesh they would be exported as COLOR_0 and tint the baked texture again.
+            for f in &mut m.faces {
+                f.colors.clear();
             }
             if tris.is_empty() {
                 return Err(format!("part '{name}' has no faces to texture"));

@@ -480,15 +480,21 @@ impl Scene {
         all_parts: bool,
         opts: &crate::view::ViewOpts,
     ) -> Result<Vec<u8>, SceneError> {
-        let meshes: Vec<&PolyMesh> = if all_parts {
+        // Instances are part of the scene like any part: every other scene export places them.
+        let whole_scene = all_parts || (part_opt.is_none() && self.last_part_name().is_none());
+        let placed: Vec<PolyMesh> = if whole_scene {
+            self.instances.values().flatten().map(|inst| inst.trs.transform_mesh(&inst.mesh)).collect()
+        } else {
+            Vec::new()
+        };
+        let mut meshes: Vec<&PolyMesh> = if whole_scene {
             self.parts.values().map(|p| &*p.mesh).collect()
         } else if let Some(name) = part_opt {
             vec![&**self.get_part(name)?]
-        } else if let Some(last) = self.last_part_name() {
-            vec![&*self.parts[last].mesh]
         } else {
-            self.parts.values().map(|p| &*p.mesh).collect()
+            self.last_part_name().map(|last| &*self.parts[last].mesh).into_iter().collect()
         };
+        meshes.extend(placed.iter());
         if meshes.is_empty() {
             return Err(SceneError::EmptyScene);
         }

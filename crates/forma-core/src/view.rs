@@ -73,7 +73,7 @@ impl ViewOpts {
     pub fn set_opt(&mut self, key: &str, val: &str) -> Result<(), String> {
         let num = || val.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("{key} expects a number, got '{val}'"));
         let positive = || num().and_then(|x| if x > 0.0 { Ok(x) } else { Err(format!("{key} must be greater than 0, got '{val}'")) });
-        let pixels = || positive().and_then(|x| if x.fract() == 0.0 && x <= 4096.0 { Ok(x as u32) } else { Err(format!("{key} expects a whole number of pixels up to 4096, got '{val}'")) });
+        let pixels = || positive().and_then(|x| if x.fract() == 0.0 && (16.0..=4096.0).contains(&x) { Ok(x as u32) } else { Err(format!("{key} expects a whole number of pixels from 16 to 4096, got '{val}'")) });
         let vec3 = || -> Result<Vec3, String> {
             let v: Vec<f64> = val.split(',').map(|p| p.trim().parse::<f64>().ok().filter(|x| x.is_finite())).collect::<Option<_>>().unwrap_or_default();
             match v[..] {
@@ -94,7 +94,7 @@ impl ViewOpts {
             "pitch" => self.pitch_deg = num()?,
             "fit" => self.fit = positive()?,
             "ortho-scale" => self.ortho_scale = Some(positive()?),
-            "fov" => self.fov_deg = positive()?,
+            "fov" => self.fov_deg = positive().and_then(|x| if (1.0..=170.0).contains(&x) { Ok(x) } else { Err(format!("fov expects degrees from 1 to 170, got '{val}'")) })?,
             "distance" => self.distance = Some(positive()?),
             "target" => self.target = Some(vec3()?),
             "sun" => {
@@ -115,7 +115,7 @@ impl ViewOpts {
             "sky-strength" => self.sky_strength = num()?,
             "ground" => self.ground = if val == "none" { None } else { Some(rgb()?) },
             "ground-z" => self.ground_z = Some(num()?),
-            "ss" => self.supersample = positive()?.round().clamp(1.0, 4.0) as u32,
+            "ss" => self.supersample = positive().and_then(|x| if x.fract() == 0.0 && x <= 4.0 { Ok(x as u32) } else { Err(format!("ss expects 1, 2, 3 or 4 samples per pixel side, got '{val}'")) })?,
             "exposure" => self.exposure = num()?,
             "width" => self.width = pixels()?,
             "height" => self.height = pixels()?,
@@ -133,6 +133,19 @@ impl ViewOpts {
             other => return Err(format!("unknown view option '{other}'")),
         }
         Ok(())
+    }
+}
+
+impl ViewOpts {
+    /// Options that have no effect with the others as set: silently ignoring one hides a mistake
+    /// (a `distance` that does nothing because the camera is still orthographic).
+    pub fn check(&self) -> Result<(), String> {
+        match self.projection {
+            Projection::Ortho if self.distance.is_some() => Err("distance applies to a perspective camera; add camera=persp, or use ortho-scale to set the framing".into()),
+            Projection::Persp if self.ortho_scale.is_some() => Err("ortho-scale applies to an orthographic camera; use distance and fov with camera=persp".into()),
+            _ if self.ground_z.is_some() && self.ground.is_none() => Err("ground-z sets the height of the ground plane, which is off; add ground=r,g,b".into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -195,6 +208,8 @@ pub struct ViewImage {
 struct Tri {
     p: [Vec3; 3],
     n: [Vec3; 3],
+    /// Linear per-corner vertex colours, which multiply the material's base colour as in glTF.
+    c: Option<[[f64; 3]; 3]>,
     mat: usize,
 }
 
@@ -241,9 +256,12 @@ fn gather(meshes: &[&PolyMesh], default_smooth_deg: Option<f64>) -> (Vec<Tri>, V
                 if !p.iter().all(|q| q.is_finite()) {
                     continue;
                 }
+                let c = (f.colors.len() == f.verts.len())
+                    .then(|| corners.map(|ci| [0, 1, 2].map(|k| if f.colors[ci][k].is_finite() { srgb_to_linear(f.colors[ci][k]) } else { 1.0 })));
                 tris.push(Tri {
                     p,
                     n: corners.map(|ci| normals[fi][ci]),
+                    c,
                     mat: base_slot + (f.mat_id as usize).min(n_mats.saturating_sub(1)),
                 });
             }
@@ -514,6 +532,7 @@ fn agx(c: [f64; 3]) -> [f64; 3] {
 
 /// Render the meshes from one camera.
 pub fn render_view(meshes: &[&PolyMesh], opts: &ViewOpts) -> Result<ViewImage, String> {
+    opts.check()?;
     let (tris, mats) = gather(meshes, opts.default_smooth_deg);
     if tris.is_empty() {
         return Err("nothing to render".into());
@@ -531,24 +550,58 @@ pub fn render_view(meshes: &[&PolyMesh], opts: &ViewOpts) -> Result<ViewImage, S
     let mut depth = vec![f64::INFINITY; sw * sh];
     let mut tri_id = vec![u32::MAX; sw * sh];
     let mut bary = vec![(0.0f32, 0.0f32); sw * sh];
+    // A perspective view cuts geometry off just in front of the eye. Dropping a triangle that
+    // reaches behind the eye, as this once did, removes the floor from any close-up of a long model.
+    let near = {
+        let (lo, hi) = mesh_bounds(&tris);
+        ((hi - lo).len() * 1e-4).max(1e-9)
+    };
     for (ti, t) in tris.iter().enumerate() {
-        let pr = t.p.map(|p| cam.project(p));
-        if cam.persp && pr.iter().any(|q| q.2 <= 1e-4) {
+        // The polygon to draw, each vertex as barycentric weights of the triangle's corners.
+        let mut poly: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        if cam.persp {
+            let zs = t.p.map(|p| (p - cam.eye).dot(cam.fwd));
+            let z_at = |b: &[f64; 3]| b[0] * zs[0] + b[1] * zs[1] + b[2] * zs[2];
+            if zs.iter().any(|z| *z < near) {
+                let mut clipped = Vec::with_capacity(4);
+                for i in 0..3 {
+                    let (a, b) = (poly[i], poly[(i + 1) % 3]);
+                    let (za, zb) = (z_at(&a), z_at(&b));
+                    if za >= near {
+                        clipped.push(a);
+                    }
+                    if (za >= near) != (zb >= near) {
+                        let u = (near - za) / (zb - za);
+                        clipped.push([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * u));
+                    }
+                }
+                poly = clipped;
+            }
+        }
+        if poly.len() < 3 {
             continue;
         }
-        let sv = pr.map(|q| (q.0, q.1, q.2));
-        let iw = [pr[0].3, pr[1].3, pr[2].3];
-        raster_tri(&sv, sw, sh, |x, y, b1, b2, z| {
-            let o = y * sw + x;
-            if z < depth[o] {
-                depth[o] = z;
-                tri_id[o] = ti as u32;
-                // Perspective-correct barycentrics (identity for ortho, where 1/w = 1).
-                let (a0, a1, a2) = ((1.0 - b1 - b2) * iw[0], b1 * iw[1], b2 * iw[2]);
-                let s = a0 + a1 + a2;
-                bary[o] = ((a1 / s) as f32, (a2 / s) as f32);
-            }
-        });
+        let pr: Vec<(f64, f64, f64, f64)> = poly.iter().map(|b| cam.project(t.p[0] * b[0] + t.p[1] * b[1] + t.p[2] * b[2])).collect();
+        for k in 1..poly.len() - 1 {
+            let ids = [0, k, k + 1];
+            let sv = ids.map(|i| (pr[i].0, pr[i].1, pr[i].2));
+            let iw = ids.map(|i| pr[i].3);
+            raster_tri(&sv, sw, sh, |x, y, b1, b2, z| {
+                let o = y * sw + x;
+                // Perspective-correct weights (identity for ortho, where 1/w = 1).
+                let a = [(1.0 - b1 - b2) * iw[0], b1 * iw[1], b2 * iw[2]];
+                let s = a[0] + a[1] + a[2];
+                // View depth is not linear across the screen in perspective; 1/depth is. Taking the
+                // screen-linear depth put the middle of a long wall behind whatever stood behind it.
+                let z = if cam.persp { 1.0 / s } else { z };
+                if z < depth[o] {
+                    depth[o] = z;
+                    tri_id[o] = ti as u32;
+                    let at = |c: usize| (a[0] * poly[ids[0]][c] + a[1] * poly[ids[1]][c] + a[2] * poly[ids[2]][c]) / s;
+                    bary[o] = (at(1) as f32, at(2) as f32);
+                }
+            });
+        }
     }
 
     let sun = opts.sun();
@@ -619,7 +672,11 @@ pub fn render_view(meshes: &[&PolyMesh], opts: &ViewOpts) -> Result<ViewImage, S
                     n = -n; // back side: light it as seen
                 }
                 let m = &mats[t.mat];
-                shade(p, n, -rd, m.base, m.metallic, m.roughness, m.emissive, o as u32)
+                let base = match &t.c {
+                    Some(c) => [0, 1, 2].map(|k| m.base[k] * (c[0][k] * b0 + c[1][k] * b1 + c[2][k] * b2)),
+                    None => m.base,
+                };
+                shade(p, n, -rd, base, m.metallic, m.roughness, m.emissive, o as u32)
             } else if let (Some(g), Some(albedo)) = (ground_hit, opts.ground) {
                 shade(g, Vec3::new(0.0, 0.0, 1.0), -rd, albedo, 0.0, 1.0, [0.0; 3], o as u32)
             } else {

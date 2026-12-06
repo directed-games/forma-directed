@@ -298,3 +298,47 @@ fn forma_ref_texture_writes_the_model_and_its_previews() {
     let r = run(&["texture", tmp.0.to_str().unwrap(), script.to_str().unwrap(), "--out", out.to_str().unwrap(), "--size", "4"]);
     assert_eq!(r.status.code(), Some(2));
 }
+
+/// Found in review: a `vcolor`ed part kept COLOR_0 beside its baked texture, which a glTF viewer
+/// multiplies together, and the texels no reference reaches ignored the vertex colour.
+#[test]
+fn vertex_colours_are_folded_into_the_texture_not_exported_beside_it() {
+    let tmp = Tmp::new("vcolor");
+    draw(&tmp.0, "front", 2.0, 2.0, |_, _| BLUE);
+    let refs = RefSet::load(&tmp.0, &RefOptions::default()).unwrap();
+    let scene = scene_of("a = box(2, 2, 2) | vcolor(color=(1, 0, 0))
+b = box(1, 1, 1) | move(0, 3, 0) | vcolor(color=(1, 0, 0))
+");
+    let b = bake(&refs, &scene);
+    let (doc, _) = glb_chunks(&b.glb(&GlbOptions::new(true, Unit::Meter), false).unwrap());
+    for mesh in doc["meshes"].as_array().unwrap() {
+        for prim in mesh["primitives"].as_array().unwrap() {
+            assert!(prim["attributes"].get("COLOR_0").is_none(), "{}", prim["attributes"]);
+        }
+    }
+    assert!(near(seen_at(&b, 0.0, 0.0, 0.5, 0.5), BLUE));
+    // `b` stands behind `a`, so no reference reaches it: it keeps its own colour, the vertex colour.
+    let back = seen_at(&b, 180.0, 0.0, 0.5, 0.5);
+    assert!(back[0] > 200 && back[1] < 60 && back[2] < 60, "{back:?}");
+}
+
+/// Found in review: `inst(...)` copies were missing from the textured model and from the comparison.
+#[test]
+fn forma_ref_textures_and_compares_instances() {
+    let tmp = Tmp::new("inst");
+    draw(&tmp.0, "top", 4.0, 4.0, |_, _| RED);
+    let script = tmp.0.join("m.forma");
+    std::fs::write(&script, "base = box(4, 4, 0.2)
+_p = box(0.5, 0.5, 2)
+inst(_p, at=[(-1.5, -1.5, 1.1), (1.5, 1.5, 1.1)], name=\"post\")
+").unwrap();
+    let out = tmp.0.join("out");
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_forma-ref")).args(args).output().unwrap();
+    let r = run(&["texture", tmp.0.to_str().unwrap(), script.to_str().unwrap(), "--out", out.to_str().unwrap(), "--size", "128"]);
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert!(r.status.success(), "{text}{}", String::from_utf8_lossy(&r.stderr));
+    assert!(text.contains("post_0") && text.contains("post_1"), "{text}");
+    let (doc, _) = glb_chunks(&std::fs::read(out.join("model.glb")).unwrap());
+    let nodes: Vec<&str> = doc["nodes"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(nodes.contains(&"post_0") && nodes.contains(&"post_1") && nodes.contains(&"base"), "{nodes:?}");
+}
