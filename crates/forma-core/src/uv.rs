@@ -1083,8 +1083,26 @@ fn try_pack_single(
 
 /// Multi-strategy MaxRects packer: tries the policy's predicted `(sort, heuristic)` first,
 /// then falls back across 6 sort orders × 4 fast heuristics + ContactPoint + 2-opt swaps.
+/// How many packing attempts one atlas size is worth for `n` charts.
+///
+/// A size that does not fit is only known not to fit once every attempt has failed, and one
+/// attempt is quadratic in the number of charts. All 25 attempts on 2,000 charts take ten
+/// seconds, for each of the sizes the search rejects. Up to `MANY_CHARTS` the full set runs; past
+/// that the count falls with the square of the chart count, down to three. Many small rectangles
+/// pack about as tightly under any of the heuristics, so little atlas is given up.
+fn pack_attempts(n: usize) -> usize {
+    if n <= MANY_CHARTS {
+        return usize::MAX;
+    }
+    ((24.0 * (MANY_CHARTS as f64 / n as f64).powi(2)).ceil() as usize).clamp(3, 24)
+}
+
+/// Chart count past which the atlas search trades its last percent of tightness for time.
+const MANY_CHARTS: usize = 200;
+
 fn try_pack_maxrects(sizes: &[(f64, f64)], bin: f64, pad: f64, policy: &UvPolicy) -> Option<Vec<(f64, f64, bool)>> {
     let n = sizes.len();
+    let mut attempts_left = pack_attempts(n);
     let mut ord_max: Vec<usize> = (0..n).collect();
     ord_max.sort_by(|&a, &b| {
         sizes[b].0.max(sizes[b].1).total_cmp(&sizes[a].0.max(sizes[a].1))
@@ -1125,6 +1143,7 @@ fn try_pack_maxrects(sizes: &[(f64, f64)], bin: f64, pad: f64, policy: &UvPolicy
         if let Some(p) = try_pack_single(sizes, all_ords[p_sort], p_heur, bin, pad) {
             return Some(p);
         }
+        attempts_left -= 1;
     }
 
     // Fast heuristics first, then deeper ContactPoint & extra sort orders
@@ -1141,6 +1160,10 @@ fn try_pack_maxrects(sizes: &[(f64, f64)], bin: f64, pad: f64, policy: &UvPolicy
             if oi == p_sort && hi == (policy.primary_heur as usize) {
                 continue;
             }
+            if attempts_left == 0 {
+                return None;
+            }
+            attempts_left -= 1;
             if let Some(p) = try_pack_single(sizes, ord, heur, bin, pad) {
                 return Some(p);
             }
@@ -1771,7 +1794,10 @@ fn unwrap_lscm_inner(
             out
         });
     let mut best_bin = hi;
-    for _ in 0..16 {
+    // Sixteen halvings place the atlas side to one part in 65,536. With many charts every size
+    // tried is expensive and ten halvings, one part in a thousand, are as good.
+    let halvings = if sizes.len() > MANY_CHARTS { 10 } else { 16 };
+    for _ in 0..halvings {
         let mid = 0.5 * (lo + hi);
         let pad = mid * m_frac;
         if let Some(p) = try_pack_maxrects(&sizes, mid + pad, pad, &policy) {
